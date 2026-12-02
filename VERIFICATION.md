@@ -8,11 +8,11 @@ Extraordinary speedups deserve rigorous correctness verification. This document 
 
 Every `mlx-tachyon` mode behaves mathematically as designed — **zero NaNs, zero Infs, zero hidden outlier cells, and razor-thin variance across random matrices**:
 
-1. **`mode="exact"` for `float32` (`EqFP16-NAX`) is actually *more* accurate than regular Apple Metal `float32`:**
+1. **`mode="no_quant"` for `float32` (`EqFP16-NAX`) is 2.6× more accurate than MLX's default relaxed `float32` on M5:**
    - Typical error vs true 64-bit math: **~0.029%** (about 3 parts in 10,000).
-   - Regular Metal `mx.matmul(float32)` error vs 64-bit math: **~0.077%** (almost 8 parts in 10,000), because MLX relaxes FP32 rounding internally for speed on M5 Max.
-   - Even on extreme numbers (`10¹⁸ × 10⁻¹⁸`) that would overflow raw 16-bit math to infinity, exact power-of-2 row equilibration holds error at **0.029%** — still **2.6× closer to true 64-bit math than regular Metal**.
-2. **`mode="exact"` for `bfloat16` (Smirnov $\langle 3,3,6; 40 \rangle$) is effectively indistinguishable from native `bfloat16`:**
+   - Default MLX `0.32.4` `mx.matmul(float32)` error on M5 Max: **~0.077%**, because Metal 4's `relaxed_precision=true` path truncates `float32` inputs toward zero to 10-bit TF32 precision (verified empirically: $1 + 0.75 \cdot 2^{-10} \to 1.0000000000$, whereas IEEE FP16 round-to-nearest-even gives $1.0009765625$).
+   - Even on extreme numbers (`10¹⁸ × 10⁻¹⁸`) that overflow raw 16-bit math to infinity, exact power-of-2 row equilibration holds error at **0.029%**. For **strict IEEE-754 `float32`** (`3.8e-7`), use `mode="strict_fp32"`.
+2. **`mode="no_quant"` for `bfloat16` (Smirnov $\langle 3,3,6; 40 \rangle$) is effectively indistinguishable from native `bfloat16`:**
    - Regular Metal `bfloat16` already has **~0.17%** error vs 64-bit math (`bfloat16` only has 7 mantissa bits).
    - Our sub-cubic Smirnov engine does **35% fewer multiplications** and achieves **~0.18%** error vs 64-bit math.
    - Its **median difference (`p50`) against regular Metal `bfloat16` is literally `0.0`** — over half of all 4.7 million output entries come out **bit-for-bit identical** to standard Metal `bfloat16` (including on odd auto-padded shapes like `1000×1010×1030`).
@@ -29,7 +29,10 @@ Every `mlx-tachyon` mode behaves mathematically as designed — **zero NaNs, zer
 
 ## What the Unit Test Suite Tests
 
-The suite lives in [`tests/`](tests/) (`error_metrics.py`, `test_correctness.py`, `verify_report.py`) and runs with zero extra dependencies beyond `mlx` and `numpy`:
+The suite lives in [`tests/`](tests/) (`error_metrics.py`, `test_correctness.py`, `test_properties.py`, `verify_report.py`) and runs with zero extra dependencies beyond `mlx` and `numpy`:
+
+- `test_correctness.py` (**17 tests**): full-matrix error distributions, 5-seed 95% Student-$t$ CI error bars, `FastLinear` `y`/`dX`/`dW`/`db` gradient checks, adversarial outliers/non-stationary/extreme-range tests, $T=16$ stochastic-rounding unbiasedness, and First/Mid/Last 10 raw value spot checks.
+- `test_properties.py` (**8 tests**): randomized shapes covering every remainder mod 3/6/12/24/48/64/128, dispatch threshold boundaries, `max_rel_err` contracts, `return_info=True`, explicit `int32` $K$-overflow guards, 3D/batched & non-contiguous inputs, zero-size tensors, `NaN`/`Inf` handling, deterministic SR seeds, and `tachyonize(model)` with `fp32` master weights + `bf16` activations.
 
 ```bash
 # Fast default suite (~14s GPU): all modes, layouts, dtypes, gradients, adversarial tests & 5-seed error bars
@@ -54,7 +57,7 @@ For **every single entry** $E_{ij} = \hat{C}_{ij} - C_{ij}^{\text{ref}}$ of each
 ## Recorded Test Run Results (Apple M5 Max, MLX `0.32.4`)
 
 **Command:** `python3 -m tests.verify_report`  
-**Outcome:** `Ran 17 tests in 17.717s — OK` *(2 `--large` tests skipped by default; includes v0.2 Modular Sub-Cubic CRT `strict_fp32` / `fast_matmul_fp64` and `Kronecker280` tests)*
+**Outcome:** `Ran 25 tests in 13.164s — OK` *(17 correctness + 8 property/safety tests; 2 `--large` tests skipped by default)*
 
 ### 1. Multi-Seed Error Bars (`2048×2048×2048`, $S = 5$ Independent Seeds, 95% Student-$t$ CI)
 

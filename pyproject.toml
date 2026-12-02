@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mlx-tachyon"
-version = "0.2.0"
-description = "Sub-cubic & Hadamard-INT8-NAX matrix multiplication kernels breaking physical silicon ceilings on Apple Silicon (MLX / Metal 4)."
+version = "0.3.0"
+description = "Sub-cubic, modular finite-ring CRT, and Hadamard-INT8-NAX matrix multiplication kernels for Apple Silicon (MLX / Metal 4)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -35,7 +35,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
 dependencies = [
-    "mlx>=0.30.0",
+    "mlx>=0.32.0,<0.34.0",
     "numpy>=1.24.0",
 ]
 
@@ -48,4 +48,4 @@ Issues = "https://github.com/davedx/mlx-tachyon/issues"
 include = ["mlx_tachyon*"]
 
 [tool.setuptools.package-data]
-mlx_tachyon = ["third_party/*"]
+mlx_tachyon = ["third_party/*", "metal/*"]

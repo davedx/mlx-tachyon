@@ -93,10 +93,10 @@ class TestExactMode(unittest.TestCase):
         ]
         for idx, (M, K, N) in enumerate(shapes):
             A, B = _make_inputs(M, K, N, "NT", mx.float32, seed=100 + idx)
-            C_tac = fast_matmul(A, B, layout="NT", mode="exact")
+            C_tac = fast_matmul(A, B, layout="NT", mode="no_quant")
             C_met = _native_metal_matmul(A, B, "NT")
             C_f64 = _cpu_fp64_matmul(A, B, "NT")
-            st_m, st_64, met_64 = _verify_pair(f"mode='exact' (EqFP16-NAX) fp32 NT {M}x{K}x{N}", C_tac, C_met, C_f64)
+            st_m, st_64, met_64 = _verify_pair(f"mode='no_quant' (EqFP16-NAX) fp32 NT {M}x{K}x{N}", C_tac, C_met, C_f64)
             self.assertTrue(st_64.all_finite)
             self.assertLess(st_64.rel_l2, 4.5e-4)
             # EqFP16-NAX should actually be MORE accurate vs fp64 than MLX's relaxed float32!
@@ -112,10 +112,10 @@ class TestExactMode(unittest.TestCase):
         A = mx.array((rng.standard_normal((M, K)) * 1e18).astype(np.float32))
         B = mx.array((rng.standard_normal((N, K)) * 1e-18).astype(np.float32))
         mx.eval(A, B)
-        C_tac = fast_matmul(A, B, layout="NT", mode="exact")
+        C_tac = fast_matmul(A, B, layout="NT", mode="no_quant")
         C_met = _native_metal_matmul(A, B, "NT")
         C_f64 = _cpu_fp64_matmul(A, B, "NT")
-        _, st_64, _ = _verify_pair("mode='exact' EqFP16-NAX EXTREME 1e+18 x 1e-18 fp32 NT 2048^3", C_tac, C_met, C_f64)
+        _, st_64, _ = _verify_pair("mode='no_quant' EqFP16-NAX EXTREME 1e+18 x 1e-18 fp32 NT 2048^3", C_tac, C_met, C_f64)
         self.assertTrue(st_64.all_finite)
         self.assertLess(st_64.rel_l2, 4.5e-4)
 
@@ -124,10 +124,10 @@ class TestExactMode(unittest.TestCase):
         A2 = mx.array((rng.standard_normal((M, K)).astype(np.float32) / np.sqrt(K)) * row_s)
         B2 = mx.array((rng.standard_normal((N, K)).astype(np.float32) / np.sqrt(K)) * (1.0 / row_s))
         mx.eval(A2, B2)
-        C_tac2 = fast_matmul(A2, B2, layout="NT", mode="exact")
+        C_tac2 = fast_matmul(A2, B2, layout="NT", mode="no_quant")
         C_met2 = _native_metal_matmul(A2, B2, "NT")
         C_f642 = _cpu_fp64_matmul(A2, B2, "NT")
-        _, st_64_2, _ = _verify_pair("mode='exact' EqFP16-NAX 20-decade row-varying scales fp32 NT 2048^3", C_tac2, C_met2, C_f642)
+        _, st_64_2, _ = _verify_pair("mode='no_quant' EqFP16-NAX 20-decade row-varying scales fp32 NT 2048^3", C_tac2, C_met2, C_f642)
         self.assertTrue(st_64_2.all_finite)
         self.assertLess(st_64_2.rel_l2, 5.0e-4)
 
@@ -150,12 +150,12 @@ class TestExactMode(unittest.TestCase):
             self.assertTrue(st_64.all_finite)
             self.assertLess(st_64.rel_l2, tol)
 
-    @unittest.skipUnless(RUN_LARGE, "Set TACHYON_TEST_LARGE=1 to run 6144x6144x12288 exact Smirnov dispatch")
+    @unittest.skipUnless(RUN_LARGE, "Set TACHYON_TEST_LARGE=1 to run 6144x6144x12288 no_quant Smirnov dispatch")
     def test_smirnov336_large_dispatch(self):
         A, B = _make_inputs(6144, 6144, 12288, "NT", mx.float16, seed=399)
-        C_tac = fast_matmul(A, B, layout="NT", mode="exact")
+        C_tac = fast_matmul(A, B, layout="NT", mode="no_quant")
         C_met = _native_metal_matmul(A, B, "NT")
-        st_m, _, _ = _verify_pair("mode='exact' (Smirnov336 dispatch) fp16 NT 6144x6144x12288", C_tac, C_met)
+        st_m, _, _ = _verify_pair("mode='no_quant' (Smirnov336 dispatch) fp16 NT 6144x6144x12288", C_tac, C_met)
         self.assertTrue(st_m.all_finite)
         self.assertLess(st_m.rel_l2, 1.5e-3)
 
@@ -394,12 +394,12 @@ class TestUltraMode(unittest.TestCase):
             self.assertGreater(st_m.cosine_sim, 0.999)
             self.assertLess(st_64.rel_l2, 4.5e-2)
 
-    @unittest.skipUnless(RUN_LARGE, "Set TACHYON_TEST_LARGE=1 to run 9216^3 mode='ultra' dispatch")
+    @unittest.skipUnless(RUN_LARGE, "Set TACHYON_TEST_LARGE=1 to run 9216^3 mode='experimental_ultra' dispatch")
     def test_ultra_large_9216_dispatch(self):
         A, B = _make_inputs(9216, 9216, 9216, "NT", mx.bfloat16, seed=999)
-        C_tac = fast_matmul(A, B, layout="NT", mode="ultra")
+        C_tac = fast_matmul(A, B, layout="NT", mode="experimental_ultra")
         C_met = _native_metal_matmul(A, B, "NT")
-        st_m, _, _ = _verify_pair("mode='ultra' (DirectInt8Smirnov dispatch) bf16 NT 9216^3", C_tac, C_met)
+        st_m, _, _ = _verify_pair("mode='experimental_ultra' (DirectInt8Smirnov dispatch) bf16 NT 9216^3", C_tac, C_met)
         self.assertTrue(st_m.all_finite)
         self.assertGreater(st_m.cosine_sim, 0.999)
 
@@ -477,7 +477,7 @@ class TestMultiSeedErrorBars(unittest.TestCase):
     def test_error_bars_summary(self):
         n_seeds = int(os.environ.get("TACHYON_TEST_SEEDS", "5"))
         configs = [
-            ("exact (EqFP16-NAX) fp32 NT",  "exact",      "NT", mx.float32,  2048, 2048, 2048, False, True),
+            ("no_quant (EqFP16-NAX) fp32 NT", "no_quant", "NT", mx.float32,  2048, 2048, 2048, False, True),
             ("high_prec (Ozaki-2) fp32 NT", "high_prec",  "NT", mx.float32,  2048, 2048, 2048, False, True),
             ("fast_train bf16 NT",          "fast_train", "NT", mx.bfloat16, 2048, 2048, 2048, False, False),
             ("fast_train bf16 NT (DB)",     "fast_train", "NT", mx.bfloat16, 2048, 2048, 2048, True,  False),

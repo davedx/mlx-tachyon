@@ -40,15 +40,26 @@ Every timed `mlx-tachyon` call starts from **raw floating-point inputs `A` and `
 
 ---
 
-## 3. How "Effective TFLOP/s" Is Defined
+## 3. Effective TFLOP/s vs. Actual Hardware Ops/s
 
 Following standard dense linear-algebra benchmarking convention, every matrix multiplication of shape $(M, K) \times (K, N)$ is credited with the standard $2 M K N$ floating-point operations:
 
-$$\text{Effective TFLOP/s} = \frac{2 M K N}{10^{12} \times t_{\text{median}}}$$
+$$\text{Effective TFLOP/s} = \frac{2 M K N}{10^{12} \times t_{\text{median}}}, \qquad \text{Actual Hardware Ops/s} = r_{\text{hw}} \times \text{Effective TFLOP/s}$$
 
-This is why our sub-cubic Smirnov $\langle 3,3,6; 40 \rangle$ algorithms can exceed Apple M5 Max's physical $O(N^3)$ ceilings:
-- **Exact `EqSmirnov336` (`68.99 eff TFLOP/s` vs `63.8 TF` physical 16-bit roof):** It does not violate hardware physics — it computes the exact same $2MKN$-FLOP matrix product while executing **35% fewer physical multiply-adds** ($40/54 = 0.741\times$).
-- **Ultra `Direct-INT8 Smirnov` (`129.09 eff TFLOP/s` vs `122.4 TOPS` physical INT8 roof):** Combines the 2× physical INT8 NAX datapath with the $54/40 = 1.35\times$ sub-cubic multiplication reduction.
+where $r_{\text{hw}}$ (`DispatchInfo.actual_hw_ops_ratio`) is the ratio of physical multiply-adds actually executed on silicon:
+- **`no_quant` Smirnov $\langle 3,3,6; 40 \rangle$:** $r_{\text{hw}} = 40/54 = 0.7407$. Thus **68.99 effective TFLOP/s** corresponds to **51.10 actual hardware TFLOP/s** on M5 Max's 63.8 TF 16-bit NAX pipeline — faster wall-clock time via 35% fewer multiplications, not exceeding silicon clock/MAC physics.
+- **`experimental` Kronecker $\langle 6,6,12; 280 \rangle$:** $r_{\text{hw}} = 280/432 = 0.6481$. Thus **77.00 effective TFLOP/s** (`fp16`) corresponds to **49.91 actual hardware TFLOP/s**, and **131.50 effective TFLOP/s** (`INT8`) corresponds to **85.23 actual hardware TOPS** on the 122.4 TOPS INT8 NAX pipeline.
+- **`strict_fp32` (`S=7` CRT + Smirnov):** $r_{\text{hw}} = 7 \times (40/54) = 5.185$. Thus **14.16 effective TFLOP/s** executes **73.4 actual hardware INT8 TOPS**.
+- **`fast_matmul_fp64` (`S=14` CRT + Smirnov):** $r_{\text{hw}} = 14 \times (40/54) = 10.37$. Thus **6.79 effective TFLOP/s** executes **70.4 actual hardware INT8 TOPS**.
+
+### Verifying What MLX `0.32.4` `float32` Actually Computes on M5 Max
+
+To avoid misleading `float32` comparisons, we probed the exact mantissa bits preserved by `mx.matmul(float32)` on `applegpu_g17s` using $x = 1 + 0.75 \cdot 2^{-10} = 1.0007324219$:
+- **`mx.matmul(float32)` outputs `1.0000000000`** (10-bit TF32-like mantissa **truncated toward zero**, yielding `rel_L2 = 7.68e-4` vs `FP64`).
+- **IEEE `float16` round-to-nearest-even (`EqFP16-NAX`) outputs `1.0009765625`** (`rel_L2 = 2.93e-4` vs `FP64`).
+- **Strict IEEE-754 `float32` NAX** (`relaxed_precision=false`) runs at **11.2–14.8 TFLOP/s** on M5 Max.
+
+All documentation therefore distinguishes **MLX default relaxed `float32`** from **strict IEEE-754 `float32`**.
 
 ---
 
