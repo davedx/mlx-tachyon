@@ -54,7 +54,7 @@ For **every single entry** $E_{ij} = \hat{C}_{ij} - C_{ij}^{\text{ref}}$ of each
 ## Recorded Test Run Results (Apple M5 Max, MLX `0.32.4`)
 
 **Command:** `python3 -m tests.verify_report`  
-**Outcome:** `Ran 14 tests in 13.660s — OK` *(2 `--large` tests skipped by default)*
+**Outcome:** `Ran 17 tests in 17.717s — OK` *(2 `--large` tests skipped by default; includes v0.2 Modular Sub-Cubic CRT `strict_fp32` / `fast_matmul_fp64` and `Kronecker280` tests)*
 
 ### 1. Multi-Seed Error Bars (`2048×2048×2048`, $S = 5$ Independent Seeds, 95% Student-$t$ CI)
 
@@ -89,6 +89,12 @@ For **every single entry** $E_{ij} = \hat{C}_{ij} - C_{ij}^{\text{ref}}$ of each
 | Adversarial: 100× $K$-Blocks | `2048^3` `bf16` (DB) | 4,194,304 | **`1.206e-2`** *(no-DB: `7.49e-1`)* | — | `0.999927` | `+1.40e-7` | `7.32e-4` / `1.46e-3` |
 | Stochastic Rounding ($T=16$) | `2048^3` `bf16` | 4,194,304 | `1.663e-2 → 4.157e-3` | **ratio `0.250`** | *(theory `0.250`)* | `+4.63e-10` | — |
 | `DirectInt8Smirnov` (`ultra`) | `2304×1536×3072` `bf16` | 7,077,888 | `3.091e-2` | **`3.087e-2`** | `0.999524` | `-3.17e-7` | `2.05e-3` / `4.62e-3` |
+| `ModularSubcubicCRT` Homomorphism | `1536×1536×3072` `fp32` | 4,718,592 | **`0.000e+0`** *(bit-exact vs Direct CRT!)* | `6.011e-6` | `1.000000` | `0.0` | `0.0` / `0.0` |
+| `mode="strict_fp32"` (CRT `S=7`) | `1536×1536×3072` `fp32` | 4,718,592 | `7.680e-4` | **`3.817e-7`** *(2,010× < Metal!)* | `1.000000` | `-5.56e-12` | `2.71e-8` / `6.52e-8` |
+| `fast_matmul_fp64` (CRT `S=14`) | `1536×1536×3072` `fp64` | 4,718,592 | — | **`5.912e-15`** *(15-digit IEEE!)* | `1.000000` | `+8.16e-20` | `4.16e-16` / `9.38e-16` |
+| `fast_matmul_fp64` odd padded | `1000×1010×1030` `fp64` | 1,030,000 | — | **`4.905e-15`** *(15-digit IEEE!)* | `1.000000` | `+2.13e-18` | `4.25e-16` / `8.74e-16` |
+| `Kronecker280Exact` `fp16` | `1536^3` & `1000×1010×1030` | 2,359,296 | `1.692e-3` | **`1.680e-3`** | `0.999999` | `+1.55e-8` | `1.23e-4` / `2.83e-4` |
+| `Kronecker280DirectInt8` `bf16` | `1536^3` `bf16` | 2,359,296 | `6.192e-2` | `6.190e-2` | `0.998090` | `+3.01e-7` | `4.54e-3` / `1.01e-2` |
 | Small/Odd Fallback (`127×193×251`, etc.) | `bf16` `NT/NN/TN` | — | **`0.000e+0`** *(bit-identical)* | — | `1.000000` | `0.0` | `0.0` / `0.0` |
 
 ---

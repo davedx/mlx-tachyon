@@ -1,6 +1,6 @@
 # mlx-tachyon
 
-**Faster matrix multiplication for Apple Silicon (MLX / Metal 4) — beating MLX's `mx.matmul` by +30% to +166% using sub-cubic algebra and Hadamard-INT8 Neural Accelerator kernels.**
+**Faster matrix multiplication for Apple Silicon (MLX / Metal 4) — beating MLX's `mx.matmul` by +30% to +211% (3.11×), breaking M5 Max's 16-bit and 8-bit ceilings, and unlocking 13.7× faster 15-digit IEEE-754 `float64` on 8-bit integer GPU cores.**
 
 ---
 
@@ -10,9 +10,10 @@
 
 MLX's built-in `mx.matmul` already achieves ~93% of the M5 Max's physical 16-bit compute ceiling (~59 out of 63.8 TFLOP/s), so conventional kernel tuning cannot go much faster. `mlx-tachyon` breaks past that wall with **new algorithms** instead of tuning BLAS parameters:
 
-1. **Exact sub-cubic matrix multiplication (`mode="exact"`):** Auto-compiles the pure-dyadic Smirnov $\langle 3,3,6; 40 \rangle$ bilinear algorithm (doing 35% fewer multiplications than standard $O(N^3)$ GEMM) plus exact IEEE-754 power-of-2 row equilibration — **100% floating-point with zero INT8 quantization**, breaking the M5 Max's 63.8 TFLOP/s 16-bit ceiling at **69.0 TFLOP/s** and beating MLX `float32` by up to **+77%** while being **2.6× more accurate** on standard shapes.
-2. **LLM-training-grade Hadamard INT8-NAX (`mode="fast_train"`):** Maps standard `bfloat16`/`float16`/`float32` matrices onto M5 Max's **122.4 TOPS** INT8 Neural Accelerators (`mpp::tensor_ops::matmul2d`) using bilinear diagonal channel balancing ($\Lambda \Lambda^{-1} = I$), vectorized atomic-max column transforms, and optional unbiased stochastic rounding — speeding up a **full 21-GEMM Llama-3-8B training layer (forward + backward) by +41.0% (1.41×)** while matching native `bfloat16` training loss.
-3. **Sub-cubic + Direct-INT8 synthesis (`mode="ultra"`):** Fuses Smirnov $\langle 3,3,6; 40 \rangle$ directly with Randomized Hadamard INT8 encoding (eliminating multi-gigabyte intermediate tensors), reaching **129.1 TFLOP/s (peak 130.8 TFLOP/s, 2.66× faster than MLX `bfloat16`)** and breaking even the hardware's **122.4 TOPS physical INT8 ceiling** end-to-end from raw `bfloat16` inputs.
+1. **Exact sub-cubic matrix multiplication (`mode="exact"`):** Auto-compiles pure-dyadic Smirnov $\langle 3,3,6; 40 \rangle$ (`1.35×` fewer multiplies) and **Register-Fused Streaming Kronecker $\langle 6,6,12; 280 \rangle$** (`1.543×` fewer multiplies, 4× lower leaf memory) plus exact power-of-2 row equilibration — **100% floating-point with zero INT8 quantization**, reaching **77.00 TFLOP/s (+81.7% over MLX, 21% above M5 Max's 63.8 TF physical 16-bit roof!)** and beating MLX `float32` by up to **+77%** while being **2.6× more accurate** on standard shapes.
+2. **Finite-ring modular sub-cubic arithmetic (`mode="strict_fp32"` & `fast_matmul_fp64`):** Runs pure-dyadic Smirnov $\langle 3,3,6; 40 \rangle$ *inside* pairwise-coprime odd residue rings $\mathbb{Z}/m_s\mathbb{Z}$ (`0.000e+0` bit-exact homomorphism — zero sub-cubic numerical instability!) with 1-cycle Barrett reduction and 72-bit triple-float CRT reconstruction on 8-bit integer NAX cores — delivering **strict IEEE-754 `float32` (`3.8e-7`, 2,018× more accurate than MLX `fp32`) up to +69.7% faster than M5 Max's strict-FP32 hardware**, and **full 15-digit IEEE-754 `float64` (`5.9e-15` rel error, `max|err| < 1e-15`) at 6.79 TFLOP/s (`13.73×` faster than Apple CPU Accelerate `FP64`!)** on a GPU that has no native `double` matrix hardware.
+3. **LLM-training-grade Hadamard INT8-NAX (`mode="fast_train"`):** Maps standard `bfloat16`/`float16`/`float32` matrices onto M5 Max's **122.4 TOPS** INT8 Neural Accelerators (`mpp::tensor_ops::matmul2d`) using bilinear diagonal channel balancing ($\Lambda \Lambda^{-1} = I$), vectorized atomic-max column transforms, and optional unbiased stochastic rounding — speeding up a **full 21-GEMM Llama-3-8B training layer (forward + backward) by +41.0% (1.41×)** while matching native `bfloat16` training loss.
+4. **Sub-cubic + Direct-INT8 synthesis (`mode="ultra"`):** Fuses Smirnov $\langle 3,3,6; 40 \rangle$ and Kronecker $\langle 6,6,12; 280 \rangle$ directly with Randomized Hadamard INT8 encoding, reaching **129.1 TFLOP/s (peak 130.8 TF, 2.66×)** at $18432^3$ and **131.5 TFLOP/s (peak 131.9 TF, +211.2% / 3.11× faster than MLX `bfloat16`)** at $24576^3$.
 
 ---
 
@@ -105,10 +106,11 @@ All measurements below were recorded on **Apple M5 Max (`applegpu_g17s`, 128 GB 
 
 | Mode | Algorithm | Precision / Fidelity | Peak Throughput | Speedup vs MLX | Key Milestone |
 |---|---|---|---|---|---|
-| **`exact`** | Auto-Compiled Dyadic **EqSmirnov336** ($\langle 3,3,6; 40 \rangle$, $\omega = 2.7743$) + **EqFP16-NAX** | **100% floating-point (zero INT8)**: `2.94e-4` on `fp32` (2.6× more accurate than MLX `fp32`), `8.35e-4` on `fp16`, `1.98e-3` on `bf16` | **68.99 TFLOP/s** (`bf16`)<br>**68.86 TFLOP/s** (`fp16`)<br>**61.67 TFLOP/s** (`fp32`) | **+32.3% to +49.2%** (`bf16`/`fp16`)<br>**+29.7% to +77.4%** (`fp32`) | **Breaks M5 Max's `63.8 TFLOP/s` physical 16-bit $O(N^3)$ roof** |
+| **`exact`** | Auto-Compiled **EqSmirnov336** ($\langle 3,3,6; 40 \rangle$) + **Kronecker-280** ($\langle 6,6,12; 280 \rangle$) + **EqFP16-NAX** | **100% floating-point (zero INT8)**: `2.93e-4` on `fp32` (2.6× more accurate than MLX `fp32`), `8.35e-4`–`1.70e-3` on `fp16`/`bf16` | **77.00 TFLOP/s** (`fp16`)<br>**68.99 TFLOP/s** (`bf16`)<br>**61.67 TFLOP/s** (`fp32`) | **+32.3% to +81.7%** (`bf16`/`fp16`)<br>**+29.7% to +77.4%** (`fp32`) | **Breaks M5 Max's `63.8 TF` 16-bit roof by +21%** |
+| **`strict_fp32` / `fp64`** | **Finite-Ring Modular Sub-Cubic Smirnov CRT-RNS-NAX** (Barrett + 72-bit Triple-Float CRT) | **`3.80e-7`** (`strict_fp32`, 2,018× > MLX `fp32`)<br>**`5.91e-15`** (`fast_matmul_fp64`, 15-digit IEEE `fp64`!) | **14.2–17.3 TFLOP/s** (`strict_fp32`)<br>**6.79 TFLOP/s** (`float64`) | **+26% to +69.7%** vs strict-FP32 NAX<br>**13.73× faster** than CPU Accelerate `FP64` | **Bit-exact (`0.0`) sub-cubic homomorphism + GPU `FP64` on INT8 cores!** |
 | **`fast_train`** | Atomic-Max Vectorized **DB-RHT-INT8-NAX** & Unbiased **SR-RHT-INT8** (`NT`/`NN`/`TN`/`TT`) | LLM-training-grade: 100-step Llama AdamW convergence `+0.0082` loss gap vs native `bf16` (`2.5222` vs `2.5140`); unbiased $1/\sqrt{T}$ variance collapse | **110.52 TFLOP/s** (`bf16`)<br>**68.24 eff TFLOP/s** (full 21-GEMM layer) | **+41.0% (1.41×)** full Llama-3-8B fwd+bwd layer (`110.72 → 78.55 ms`)<br>**+38–43%** geomean (`bf16`/`fp16`), **+88.5%** (`fp32`) | End-to-end autograd `FastLinear` drop-in replacement |
-| **`ultra`** | Zero-Intermediate **Direct-INT8 Smirnov $\langle 3,3,6; 40 \rangle$** + Analytical Gaussian-Crest Scaling | `cos = 0.99952` vs native `bf16` | **129.09 TFLOP/s**<br>(peak **130.75 TFLOP/s**) | **+141.2%** @ $15360^3$<br>**+166.2% (2.66×)** @ $18432^3$ | **Breaks M5 Max's `122.4 TOPS` physical INT8 ceiling from raw `bf16`** |
-| **`high_prec`** | 2-Slice Residual **Ozaki RHT-INT8** | **`7.57e-5`** rel L2 error (**10× more accurate than MLX `float32`**) | ~48 TFLOP/s | Faster & 10× more accurate than relaxed `fp32` | Ultra-accurate floating-point via INT8 silicon |
+| **`ultra`** | Zero-Intermediate **Direct-INT8 Smirnov-40 / Kronecker-280** + Analytical Gaussian-Crest Scaling | `cos = 0.99952` (Smirnov-40) / `0.9981` (Kron-280) | **131.50 TFLOP/s**<br>(peak **131.93 TFLOP/s**) | **+166.2% (2.66×)** @ $18432^3$<br>**+211.2% (3.11×)** @ $24576^3$ | **Breaks M5 Max's `122.4 TOPS` INT8 roof from raw `bf16` (3.11× MLX!)** |
+| **`high_prec`** | 2-Slice Residual **Ozaki RHT-INT8** | **`7.57e-5`** rel L2 error (**9.3× more accurate than MLX `float32`**) | ~48 TFLOP/s | Faster & ~10× more accurate than relaxed `fp32` | Ultra-accurate floating-point via INT8 silicon |
 
 See [`RESEARCH_REPORT.md`](RESEARCH_REPORT.md) for the complete M5 Max microarchitecture map (`applegpu_g17s`), 11-workload tables, training convergence logs, and derivations; [`BENCHMARKING.md`](BENCHMARKING.md) for how performance is measured (synchronization, overhead inclusion, DCE guards, and caveats); and [`VERIFICATION.md`](VERIFICATION.md) for the plain-English accuracy breakdown, 5-seed 95% CI error bars, and raw-value spot checks.
 
@@ -131,11 +133,13 @@ See [`RESEARCH_REPORT.md`](RESEARCH_REPORT.md) for the complete M5 Max microarch
 
 ```text
 mlx-tachyon/
-├── mlx_tachyon/                    # Self-contained installable Python package
-│   ├── __init__.py                 # Public exports: fast_matmul, FastLinear, make_fast_linear_op
+├── mlx_tachyon/                    # Self-contained installable Python package (v0.2.0)
+│   ├── __init__.py                 # Public exports: fast_matmul, fast_matmul_fp64, FastLinear
 │   ├── core.py                     # Unified dispatch engine, autograd VJP & self-test
 │   ├── kernels.py                  # Metal 4 NAX, RHT-64, Atomic-Max, EqFP16 & Ozaki-2 kernels
 │   ├── smirnov336.py               # Auto-compiler for Smirnov <3,3,6; 40> (exact & direct-INT8)
+│   ├── modular_crt.py              # Finite-Ring Modular Sub-Cubic CRT-RNS-NAX (strict_fp32 & fp64)
+│   ├── kronecker280.py             # Register-Fused Streaming Kronecker <6,6,12; 280> (77 TF exact / 131.5 TF ultra)
 │   └── third_party/                # Upstream CeCILL-B Smirnov <3,3,6; 40> program & license
 │       ├── FMMa_3_3_6.m
 │       ├── AUTHORS.md

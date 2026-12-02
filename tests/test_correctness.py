@@ -20,8 +20,10 @@ import numpy as np
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_tachyon import fast_matmul, FastLinear
+from mlx_tachyon import fast_matmul, fast_matmul_fp64, FastLinear
 from mlx_tachyon.smirnov336 import Smirnov336ExactEngine, DirectInt8SmirnovEngine
+from mlx_tachyon.modular_crt import ModularSubcubicCRTEngine
+from mlx_tachyon.kronecker280 import Kronecker280ExactEngine, Kronecker280DirectInt8Engine
 from tests.error_metrics import (
     compute_error_stats,
     sample_raw_entries,
@@ -63,12 +65,14 @@ def _make_inputs(M: int, K: int, N: int, layout: str, dtype: mx.Dtype, seed: int
 
 def _verify_pair(
     title: str,
-    actual: mx.array,
-    metal_ref: mx.array,
+    actual,
+    metal_ref,
     fp64_ref: np.ndarray = None,
     sample_k: int = 10,
 ):
-    mx.eval(actual, metal_ref)
+    to_eval = [x for x in (actual, metal_ref) if isinstance(x, mx.array)]
+    if to_eval:
+        mx.eval(*to_eval)
     st_metal = compute_error_stats(actual, metal_ref)
     st_fp64 = compute_error_stats(actual, fp64_ref) if fp64_ref is not None else None
     met_fp64 = compute_error_stats(metal_ref, fp64_ref) if fp64_ref is not None else None
@@ -398,6 +402,73 @@ class TestUltraMode(unittest.TestCase):
         st_m, _, _ = _verify_pair("mode='ultra' (DirectInt8Smirnov dispatch) bf16 NT 9216^3", C_tac, C_met)
         self.assertTrue(st_m.all_finite)
         self.assertGreater(st_m.cosine_sim, 0.999)
+
+
+class TestModularSubcubicCRT(unittest.TestCase):
+    """Verify Finite-Ring Modular Sub-Cubic Smirnov <3,3,6; 40> CRT-RNS-NAX (strict_fp32 & GPU fp64)."""
+
+    def test_bit_exact_ring_homomorphism_and_strict_fp32(self):
+        M, K, N = 1536, 1536, 3072
+        A, B = _make_inputs(M, K, N, "NT", mx.float32, seed=1100)
+        C_met = _native_metal_matmul(A, B, "NT")
+        C_f64 = _cpu_fp64_matmul(A, B, "NT")
+
+        # 1. Bit-exact ring homomorphism: Direct CRT vs Smirnov <3,3,6; 40> CRT must be 0.000e+0!
+        eng_dir = ModularSubcubicCRTEngine(n_moduli=6, frac_bits=22, use_smirnov=False, output_dd=False)
+        eng_sm = ModularSubcubicCRTEngine(n_moduli=6, frac_bits=22, use_smirnov=True, output_dd=False)
+        C_d = eng_dir.matmul_nt_fp32(A, B)
+        C_s = eng_sm.matmul_nt_fp32(A, B)
+        mx.eval(C_d, C_s)
+        st_hom = compute_error_stats(C_s, C_d)
+        self.assertEqual(st_hom.max_abs, 0.0, "Finite-ring Smirnov CRT must be bit-exact vs Direct CRT!")
+
+        # 2. mode="strict_fp32" (S=7, b=26) -> ~3.8e-7 rel_L2 (>2000x more accurate than MLX relaxed fp32!)
+        C_st = fast_matmul(A, B, layout="NT", mode="strict_fp32")
+        _, st_64, met_64 = _verify_pair("mode='strict_fp32' (Modular Smirnov CRT S=7) fp32 NT 1536x1536x3072", C_st, C_met, C_f64)
+        self.assertTrue(st_64.all_finite)
+        self.assertLess(st_64.rel_l2, 1.0e-6)
+        self.assertLess(st_64.rel_l2 * 1000.0, met_64.rel_l2)
+
+    def test_gpu_fp64_double_precision(self):
+        # Full 15-digit IEEE-754 float64 on 8-bit integer GPU cores (including odd padded shape!)
+        rng = np.random.default_rng(1150)
+        for M, K, N in [(1536, 1536, 3072), (1000, 1010, 1030)]:
+            A64 = rng.standard_normal((M, K)) / np.sqrt(K)
+            B64 = rng.standard_normal((N, K)) / np.sqrt(K)
+            C_f64 = A64 @ B64.T
+            C_gpu64 = fast_matmul_fp64(A64, B64, layout="NT")
+            # Compare against CPU float64 ground truth (and show Metal fp32 for contrast)
+            C_met_f32 = _native_metal_matmul(mx.array(A64.astype(np.float32)), mx.array(B64.astype(np.float32)), "NT")
+            _, st_64, _ = _verify_pair(f"fast_matmul_fp64 (Modular Smirnov CRT S=14) {M}x{K}x{N}", C_gpu64, C_met_f32, C_f64)
+            self.assertTrue(st_64.all_finite)
+            self.assertLess(st_64.rel_l2, 2.0e-14)
+            self.assertLess(st_64.max_abs, 1.0e-14)
+
+
+class TestKronecker280Mode(unittest.TestCase):
+    """Verify Register-Fused Streaming Kronecker <6,6,12; 280> (Exact FP16 & Direct-INT8)."""
+
+    def test_kronecker280_exact_fp16_and_direct_int8(self):
+        # 1. Exact FP16 (aligned & odd padded)
+        ex_eng = Kronecker280ExactEngine()
+        for idx, (M, K, N) in enumerate([(1536, 1536, 1536), (1000, 1010, 1030)]):
+            A, B = _make_inputs(M, K, N, "NT", mx.float16, seed=1200 + idx)
+            C_tac = ex_eng.matmul_nt(A, B)
+            C_met = _native_metal_matmul(A, B, "NT")
+            C_f64 = _cpu_fp64_matmul(A, B, "NT")
+            _, st_64, _ = _verify_pair(f"Kronecker280ExactEngine fp16 NT {M}x{K}x{N}", C_tac, C_met, C_f64)
+            self.assertTrue(st_64.all_finite)
+            self.assertLess(st_64.rel_l2, 2.5e-3)
+
+        # 2. Direct-INT8 bf16
+        i8_eng = Kronecker280DirectInt8Engine()
+        A_b, B_b = _make_inputs(1536, 1536, 1536, "NT", mx.bfloat16, seed=1210)
+        C_u = i8_eng.matmul_nt(A_b, B_b)
+        C_m = _native_metal_matmul(A_b, B_b, "NT")
+        C_64 = _cpu_fp64_matmul(A_b, B_b, "NT")
+        st_m, _, _ = _verify_pair("Kronecker280DirectInt8Engine bf16 NT 1536^3", C_u, C_m, C_64)
+        self.assertTrue(st_m.all_finite)
+        self.assertGreater(st_m.cosine_sim, 0.997)
 
 
 class TestMultiSeedErrorBars(unittest.TestCase):

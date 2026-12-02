@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mlx-tachyon"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sub-cubic & Hadamard-INT8-NAX matrix multiplication kernels breaking physical silicon ceilings on Apple Silicon (MLX / Metal 4)."
 readme = "README.md"
 license = { file = "LICENSE" }
