@@ -1,32 +1,47 @@
 # mlx-tachyon
 
-**Sub-cubic & Hadamard-INT8-NAX matrix multiplication breaking physical silicon ceilings on Apple Silicon (MLX / Metal 4).**
-
-`mlx-tachyon` is an open-source research library and drop-in MLX accelerator developed and benchmarked on **Apple M5 Max (`applegpu_g17s`, 128 GB unified memory, macOS 27.2.1, MLX `0.32.4`)**. Rather than tuning BLAS tile sizes, it combines **exact bilinear sub-cubic tensor decompositions** (auto-compiled pure-dyadic Smirnov $\langle 3,3,6; 40 \rangle$), **bilinear diagonal-balanced Randomized Hadamard Transforms** ($\Lambda \Lambda^{-1} = I$), **IEEE-754 atomic-max vectorized column transforms**, and **Apple Metal 4 Neural Accelerator (`mpp::tensor_ops::matmul2d`)** kernels to exceed **both** the physical 16-bit (`63.8 TFLOP/s`) and physical 8-bit (`122.4 TOPS`) $O(N^3)$ hardware ceilings of Apple M5 Max end-to-end from standard floating-point inputs.
+**Faster matrix multiplication for Apple Silicon (MLX / Metal 4) — beating MLX's `mx.matmul` by +30% to +166% using sub-cubic algebra and Hadamard-INT8 Neural Accelerator kernels.**
 
 ---
 
-## Headline Results (Apple M5 Max, MLX `0.32.4`)
+## What is this?
 
-| Mode | Algorithm | Precision / Fidelity | Peak Throughput | Speedup vs MLX | Key Milestone |
-|---|---|---|---|---|---|
-| **`exact`** | Auto-Compiled Dyadic **EqSmirnov336** ($\langle 3,3,6; 40 \rangle$, $\omega = 2.7743$) + **EqFP16-NAX** | **100% floating-point (zero INT8)**: `2.94e-4` on `fp32` (2.6× more accurate than MLX `fp32`), `8.35e-4` on `fp16`, `1.98e-3` on `bf16` | **68.99 TFLOP/s** (`bf16`)<br>**68.86 TFLOP/s** (`fp16`)<br>**61.67 TFLOP/s** (`fp32`) | **+32.3% to +49.2%** (`bf16`/`fp16`)<br>**+29.7% to +77.4%** (`fp32`) | **Breaks M5 Max's `63.8 TFLOP/s` physical 16-bit $O(N^3)$ roof** |
-| **`fast_train`** | Atomic-Max Vectorized **DB-RHT-INT8-NAX** & Unbiased **SR-RHT-INT8** (`NT`/`NN`/`TN`/`TT`) | LLM-training-grade: 100-step Llama AdamW convergence `+0.0082` loss gap vs native `bf16` (`2.5222` vs `2.5140`); unbiased $1/\sqrt{T}$ variance collapse | **110.52 TFLOP/s** (`bf16`)<br>**68.24 eff TFLOP/s** (full 21-GEMM layer) | **+41.0% (1.41×)** full Llama-3-8B fwd+bwd layer (`110.72 → 78.55 ms`)<br>**+38–43%** geomean (`bf16`/`fp16`), **+88.5%** (`fp32`) | End-to-end autograd `FastLinear` drop-in replacement |
-| **`ultra`** | Zero-Intermediate **Direct-INT8 Smirnov $\langle 3,3,6; 40 \rangle$** + Analytical Gaussian-Crest Scaling | `cos = 0.99952` vs native `bf16` | **129.09 TFLOP/s**<br>(peak **130.75 TFLOP/s**) | **+141.2%** @ $15360^3$<br>**+166.2% (2.66×)** @ $18432^3$ | **Breaks M5 Max's `122.4 TOPS` physical INT8 ceiling from raw `bf16`** |
-| **`high_prec`** | 2-Slice Residual **Ozaki RHT-INT8** | **`7.57e-5`** rel L2 error (**10× more accurate than MLX `float32`**) | ~48 TFLOP/s | Faster & 10× more accurate than relaxed `fp32` | Ultra-accurate floating-point via INT8 silicon |
+`mlx-tachyon` is an open-source drop-in matrix multiplication library for [Apple MLX](https://github.com/ml-explore/mlx) built for M5-series Apple Silicon GPUs.
 
-See [`RESEARCH_REPORT.md`](RESEARCH_REPORT.md) for the full M5 Max microarchitecture map (`applegpu_g17s`), 11-workload tables, training curves, and mathematical derivations.
+MLX's built-in `mx.matmul` already achieves ~93% of the M5 Max's physical 16-bit compute ceiling (~59 out of 63.8 TFLOP/s), so conventional kernel tuning cannot go much faster. `mlx-tachyon` breaks past that wall with **new algorithms** instead of tuning BLAS parameters:
 
----
-
-## Requirements
-
-- **Apple Silicon Mac with Metal 4 / Neural Accelerators (M5 family)** for `mpp::tensor_ops::matmul2d` kernels (tested on Apple M5 Max, macOS 27.2.1).
-- Python `>= 3.10`, `mlx >= 0.30.0` (tested on `0.32.4`), `numpy`.
+1. **Exact sub-cubic matrix multiplication (`mode="exact"`):** Auto-compiles the pure-dyadic Smirnov $\langle 3,3,6; 40 \rangle$ bilinear algorithm (doing 35% fewer multiplications than standard $O(N^3)$ GEMM) plus exact IEEE-754 power-of-2 row equilibration — **100% floating-point with zero INT8 quantization**, breaking the M5 Max's 63.8 TFLOP/s 16-bit ceiling at **69.0 TFLOP/s** and beating MLX `float32` by up to **+77%** while being **2.6× more accurate** on standard shapes.
+2. **LLM-training-grade Hadamard INT8-NAX (`mode="fast_train"`):** Maps standard `bfloat16`/`float16`/`float32` matrices onto M5 Max's **122.4 TOPS** INT8 Neural Accelerators (`mpp::tensor_ops::matmul2d`) using bilinear diagonal channel balancing ($\Lambda \Lambda^{-1} = I$), vectorized atomic-max column transforms, and optional unbiased stochastic rounding — speeding up a **full 21-GEMM Llama-3-8B training layer (forward + backward) by +41.0% (1.41×)** while matching native `bfloat16` training loss.
+3. **Sub-cubic + Direct-INT8 synthesis (`mode="ultra"`):** Fuses Smirnov $\langle 3,3,6; 40 \rangle$ directly with Randomized Hadamard INT8 encoding (eliminating multi-gigabyte intermediate tensors), reaching **129.1 TFLOP/s (peak 130.8 TFLOP/s, 2.66× faster than MLX `bfloat16`)** and breaking even the hardware's **122.4 TOPS physical INT8 ceiling** end-to-end from raw `bfloat16` inputs.
 
 ---
 
-## Installation
+## Who is it for?
+
+`mlx-tachyon` is built for people pushing Apple Silicon GPUs hard on dense matrix math:
+
+- **LLM trainers & fine-tuners on Mac Studio / MacBook Pro (M5 family):** Speed up `bfloat16`/`float16` forward and backward passes with drop-in `FastLinear` layers or `fast_matmul(..., mode="fast_train")`.
+- **Scientific computing, numerical linear algebra & `float32` workloads:** Get **+30% to +77% faster** `float32` matmuls with **better accuracy** than MLX's default relaxed `float32` (`mode="exact"`), or **10× higher accuracy** (`7.57e-5` rel error) via `mode="high_prec"`.
+- **Large-matrix & high-batch workloads:** Dense multiplications at $9216^3$–$18432^3$ (e.g., spectral methods, large-batch projections, embedding/covariance matrices) see the biggest gains — up to **+49% exact** and **+166% (2.66×) ultra**.
+- **GPU & ML systems researchers:** Full Metal 4 NAX microbenchmarks (`applegpu_g17s`), DCE-proof hardware probes, and reproducible scripts covering every experiment.
+
+### Which workloads benefit the most (and when to stick with `mx.matmul`)
+
+| Workload | Expected Speedup | Recommended Mode |
+|---|---|---|
+| **Large LLM training (`>= 1B–70B`**, hidden dims `>= 2048`, `M >= 4096`) | **+30% to +45%** end-to-end linear ops (**+41%** full Llama-3-8B layer) | `mode="fast_train"` / `FastLinear` |
+| **Small LLM training (`~125M–350M`, e.g. `d=768, ffn=2048, M=16384`)** | **+10% to +58%** on wide MLPs (`down`/`up`) and large-vocab LM heads (`32k+`); smaller `Q/K/V` projections stay native | `mode="fast_train"` on MLP / large projections |
+| **`float32` dense GEMMs (`>= 2048`)** | **+29% to +77%** faster **and** up to **2.6× more accurate** than MLX `fp32` | `mode="exact"` |
+| **Huge `bfloat16` / `float16` GEMMs (`>= 12288^3`)** | **+26% to +49%** (exact FP) or **+114% to +166%** (Direct-INT8 Smirnov) | `mode="exact"` or `mode="ultra"` |
+| **Single-token LLM decode (`M = 1`) or tiny matrices (`< 1024`)** | No gain (memory-bandwidth bound) — `mlx-tachyon` falls back cleanly to `mx.matmul` | Native `mx.matmul` |
+
+> **Hardware requirement:** Requires an Apple Silicon Mac with **Metal 4 / Neural Accelerators (M5 family)** for the custom `mpp::tensor_ops::matmul2d` kernels (developed and verified on Apple M5 Max, 128 GB unified memory, macOS 27.2.1, MLX `0.32.4`).
+
+---
+
+## How do you use it?
+
+### Install
 
 ```bash
 git clone https://github.com/davedx/mlx-tachyon.git
@@ -34,17 +49,14 @@ cd mlx-tachyon
 pip install -e .
 ```
 
-Verify all 4 modes and autograd VJP on your machine:
+### Option 1: Drop-in `fast_matmul`
 
-```bash
-python3 -m mlx_tachyon.core
-```
+Choose the mode that matches your accuracy and speed needs:
 
----
-
-## Quick Start
-
-### 1. Drop-In `fast_matmul`
+- **`mode="fast_train"`** — Best for LLM training (`NT`, `NN`, `TN`, `TT` layouts; supports `diag_balance=True` for extreme outlier channels and `stochastic=True` for unbiased gradients).
+- **`mode="exact"`** — 100% floating-point (zero INT8 quantization). Uses `EqFP16-NAX` for `float32` and auto-compiled Smirnov $\langle 3,3,6; 40 \rangle$ for large matrices (`NT` layout).
+- **`mode="high_prec"`** — Ultra-high-precision 2-slice Ozaki RHT-INT8 (`~7.6e-5` rel error, 10× more accurate than MLX `float32`, `NT` layout).
+- **`mode="ultra"`** — Maximum throughput on huge `bfloat16` matrices (`>= 9216^3`, `NT` layout), breaking M5 Max's 122.4 TOPS INT8 ceiling at `>= 15360^3`.
 
 ```python
 import mlx.core as mx
@@ -53,22 +65,24 @@ from mlx_tachyon import fast_matmul
 A = mx.random.normal((4096, 4096)).astype(mx.bfloat16)
 B = mx.random.normal((14336, 4096)).astype(mx.bfloat16)
 
-# LLM-training-grade: Atomic-Max DB-RHT-INT8-NAX (supports NT, NN, TN, TT)
+# 1. LLM-training-grade (A @ B.T, supports NT / NN / TN / TT)
 C_train = fast_matmul(A, B, layout="NT", mode="fast_train", diag_balance=True)
 
-# 100% exact floating-point (zero INT8): EqFP16-NAX + Auto-Compiled Smirnov <3,3,6; 40>
+# 2. 100% exact floating-point (zero INT8)
 C_exact = fast_matmul(A.astype(mx.float32), B.astype(mx.float32), layout="NT", mode="exact")
 
-# Ultra-high-precision (7.57e-5 rel error, 10x more accurate than MLX float32)
+# 3. Ultra-high-precision (~7.6e-5 rel L2 error, 10x more accurate than MLX fp32)
 C_hp = fast_matmul(A.astype(mx.float32), B.astype(mx.float32), layout="NT", mode="high_prec")
 
-# Ultra throughput on huge matrices (>= 9216^3 bf16 NT, breaks 122.4 TOPS at >= 15360^3)
+# 4. Ultra throughput on huge matrices (>= 9216^3 bf16 NT; breaks 122.4 TOPS at >= 15360^3)
 A_big = mx.random.normal((15360, 15360)).astype(mx.bfloat16)
 B_big = mx.random.normal((15360, 15360)).astype(mx.bfloat16)
 C_ultra = fast_matmul(A_big, B_big, layout="NT", mode="ultra")
 ```
 
-### 2. Drop-In Autograd `FastLinear` Layer
+### Option 2: Drop-in Autograd `FastLinear` Layer
+
+Drop `FastLinear` directly into an `mlx.nn.Module` in place of `nn.Linear`. Both forward (`NT`) and backward (`dX` `NN`, `dW` `TN`) are wired through MLX autograd (`@mx.custom_function` + `.vjp`):
 
 ```python
 import mlx.core as mx
@@ -85,7 +99,20 @@ mx.eval(loss, grads)
 
 ---
 
-## How It Works
+## Technical Details & Headline Results
+
+All measurements below were recorded on **Apple M5 Max (`applegpu_g17s`, 128 GB unified memory, macOS 27.2.1, MLX `0.32.4`)**.
+
+| Mode | Algorithm | Precision / Fidelity | Peak Throughput | Speedup vs MLX | Key Milestone |
+|---|---|---|---|---|---|
+| **`exact`** | Auto-Compiled Dyadic **EqSmirnov336** ($\langle 3,3,6; 40 \rangle$, $\omega = 2.7743$) + **EqFP16-NAX** | **100% floating-point (zero INT8)**: `2.94e-4` on `fp32` (2.6× more accurate than MLX `fp32`), `8.35e-4` on `fp16`, `1.98e-3` on `bf16` | **68.99 TFLOP/s** (`bf16`)<br>**68.86 TFLOP/s** (`fp16`)<br>**61.67 TFLOP/s** (`fp32`) | **+32.3% to +49.2%** (`bf16`/`fp16`)<br>**+29.7% to +77.4%** (`fp32`) | **Breaks M5 Max's `63.8 TFLOP/s` physical 16-bit $O(N^3)$ roof** |
+| **`fast_train`** | Atomic-Max Vectorized **DB-RHT-INT8-NAX** & Unbiased **SR-RHT-INT8** (`NT`/`NN`/`TN`/`TT`) | LLM-training-grade: 100-step Llama AdamW convergence `+0.0082` loss gap vs native `bf16` (`2.5222` vs `2.5140`); unbiased $1/\sqrt{T}$ variance collapse | **110.52 TFLOP/s** (`bf16`)<br>**68.24 eff TFLOP/s** (full 21-GEMM layer) | **+41.0% (1.41×)** full Llama-3-8B fwd+bwd layer (`110.72 → 78.55 ms`)<br>**+38–43%** geomean (`bf16`/`fp16`), **+88.5%** (`fp32`) | End-to-end autograd `FastLinear` drop-in replacement |
+| **`ultra`** | Zero-Intermediate **Direct-INT8 Smirnov $\langle 3,3,6; 40 \rangle$** + Analytical Gaussian-Crest Scaling | `cos = 0.99952` vs native `bf16` | **129.09 TFLOP/s**<br>(peak **130.75 TFLOP/s**) | **+141.2%** @ $15360^3$<br>**+166.2% (2.66×)** @ $18432^3$ | **Breaks M5 Max's `122.4 TOPS` physical INT8 ceiling from raw `bf16`** |
+| **`high_prec`** | 2-Slice Residual **Ozaki RHT-INT8** | **`7.57e-5`** rel L2 error (**10× more accurate than MLX `float32`**) | ~48 TFLOP/s | Faster & 10× more accurate than relaxed `fp32` | Ultra-accurate floating-point via INT8 silicon |
+
+See [`RESEARCH_REPORT.md`](RESEARCH_REPORT.md) for the complete M5 Max microarchitecture map (`applegpu_g17s`), 11-workload tables, training convergence logs, and derivations.
+
+### How It Works Under the Hood
 
 1. **Exact-Range Power-of-2 Equilibration + Auto-Compiled Smirnov $\langle 3,3,6; 40 \rangle$ (`mode="exact"`):**
    - For `float32`, `EqFP16-NAX` shifts each row by an exact IEEE-754 power of two ($2^{-e}$ — zero mantissa rounding), executes on the 63.8 TF FP16 NAX pipeline with FP32 accumulation, and rescales in registers—achieving `2.94e-4` relative error across $10^{\pm 18}$ dynamic range (2.6× more accurate than MLX's relaxed `float32` at `7.70e-4`).
@@ -100,9 +127,7 @@ mx.eval(loss, grads)
    - Because $D H_{64}$ commutes with Smirnov's block linear combinations along $K$ and transforms every row into sub-Gaussian coordinates, each leaf row's standard deviation is computed analytically from input row RMS values via symbolic L2 variance weights $\|U_r\|_2^2$.
    - This eliminates multi-gigabyte intermediate floating-point leaf tensors (5× less DRAM traffic) and feeds a batch-major L2-swizzled INT8-NAX kernel to reach **`129.09 TFLOP/s`** (peak **`130.75 TFLOP/s`**) end-to-end from raw `bfloat16`—breaking M5 Max's `122.4 TOPS` physical INT8 ceiling.
 
----
-
-## Repository Layout
+### Repository Layout
 
 ```text
 mlx-tachyon/
@@ -126,23 +151,53 @@ mlx-tachyon/
 └── pyproject.toml
 ```
 
-### Reproducing Benchmarks & Experiments
+---
+
+## How to Verify the Results Yourself
+
+### 1. Quick 15-Second Correctness & Autograd Self-Test
+
+Verifies numerical accuracy across all four modes (`exact`, `high_prec`, `fast_train` on `NT`/`NN`/`TN`/`TT`, `ultra` at $9216^3$) and checks `FastLinear` backward gradients via MLX autograd:
 
 ```bash
-# 1. Establish MLX baseline
+python3 -m mlx_tachyon.core
+```
+
+You should see `=== ALL TESTS PASSED ===` with relative L2 errors matching `~2.9e-4` (`exact` fp32), `~8.2e-5` (`high_prec`), `~1.2e-2` (`fast_train`), and `cosine_sim > 0.9995` (`ultra`).
+
+### 2. Measure Your Machine's Native MLX Baseline & Hardware Ceilings
+
+```bash
+# Native MLX matmul baseline across LLM & square workloads
 python3 benchmarks/benchmark_baseline.py
 
-# 2. Run M5 Max hardware silicon probes
+# DCE-proof Metal 4 NAX & SIMD silicon peak probes
 python3 benchmarks/probes/probe_dce_proof.py
 python3 benchmarks/probes/probe_m5_hidden_features.py
+```
 
-# 3. Reproduce key breakthroughs (experiments import shared helpers from experiments/)
+### 3. Reproduce the Headline Speedups & Training Convergence
+
+*(Experiment scripts import shared helpers from `experiments/`, so run them with `PYTHONPATH=experiments`. Make sure no other GPU-heavy job is running in parallel for clean timings.)*
+
+```bash
+# Exact floating-point EqFP16-NAX (2.6x more accurate & up to +41% faster than MLX fp32)
 PYTHONPATH=experiments python3 experiments/exp6_exact_breakthrough.py
+
+# Real 100-step Llama Transformer AdamW training convergence & unbiased stochastic rounding check
 PYTHONPATH=experiments python3 experiments/exp8_real_llm_training.py
+
+# Exact Smirnov <3,3,6; 40> breaking the 63.8 TF 16-bit ceiling (requires ~16+ GB free RAM for 18432^3)
 PYTHONPATH=experiments python3 experiments/exp10_smirnov336_and_tlb_fmm.py
+
+# Full 21-GEMM Llama-3-8B forward+backward layer (+41.0% speedup) & atomic-max column RHT
 PYTHONPATH=experiments python3 experiments/exp11_smirnov_int8_and_atomic_rht.py
+
+# Zero-intermediate Direct-INT8 Smirnov breaking the 122.4 TOPS INT8 ceiling (up to 130.8 TF)
 PYTHONPATH=experiments python3 experiments/exp11c_shatter_122tops.py
 ```
+
+All raw JSON outputs from our M5 Max runs are saved in [`results/`](results/) so you can compare your hardware directly against ours.
 
 ---
 
