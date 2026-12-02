@@ -143,6 +143,10 @@ mlx-tachyon/
 ├── benchmarks/
 │   ├── benchmark_baseline.py       # MLX baseline suite across LLM & general shapes
 │   └── probes/                     # DCE-proof M5 Max Metal 4 silicon & format probes
+├── tests/                          # Unit tests, error bars & raw-value spot-check suite
+│   ├── error_metrics.py            # Full-matrix bias/stddev/quantiles, 95% CI & sampling
+│   ├── test_correctness.py         # All modes, layouts, dtypes, gradients & adversarial tests
+│   └── verify_report.py            # CLI verification runner (`python3 -m tests.verify_report`)
 ├── experiments/                    # All 11 chronological research & verification scripts
 ├── results/                        # Raw JSON benchmark & training logs
 ├── RESEARCH_REPORT.md              # Full technical report & roofline analysis
@@ -155,15 +159,27 @@ mlx-tachyon/
 
 ## How to Verify the Results Yourself
 
-### 1. Quick 15-Second Correctness & Autograd Self-Test
+### 1. Full Correctness Suite, Error Bars & Raw Value Spot-Checks (~14 seconds)
 
-Verifies numerical accuracy across all four modes (`exact`, `high_prec`, `fast_train` on `NT`/`NN`/`TN`/`TT`, `ultra` at $9216^3$) and checks `FastLinear` backward gradients via MLX autograd:
+Runs all unit tests across every algorithm (`EqFP16-NAX`, `Smirnov336ExactEngine`, `Ozaki-2`, `DB-RHT-INT8-NAX`, `SR-RHT-INT8`, `DirectInt8SmirnovEngine`, and `FastLinear` forward + `dX`/`dW`/`db` backward gradients), comparing against regular Metal (`mx.matmul`) and CPU `float64` ground truth.
+
+For every test it prints:
+- **Full-matrix elementwise statistics** over every entry: signed bias, standard deviation, noise-to-signal ratio, `p50` / `p95` / `p99` / `p99.9` / `max |err|`, relative L2 error, and cosine similarity.
+- **First 10, middle 10, and last 10 raw matrix values** side-by-side against regular Metal `mx.matmul` (and `float64`), so you can inspect the exact numbers yourself.
+- **Multi-seed 95% CI error bars** across 5 independent random seeds (`mean ± 95% CI` and `[min..max]`).
 
 ```bash
-python3 -m mlx_tachyon.core
+# Default suite (~14s GPU, covers all modes, layouts, dtypes, adversarial inputs & 5-seed error bars)
+python3 -m tests.verify_report
+
+# Include huge 6144x6144x12288 exact Smirnov & 9216^3 ultra dispatch tests
+python3 -m tests.verify_report --large --seeds 5
+
+# Or run directly via Python's stdlib unittest / pytest
+python3 -m unittest -v tests/test_correctness.py
 ```
 
-You should see `=== ALL TESTS PASSED ===` with relative L2 errors matching `~2.9e-4` (`exact` fp32), `~8.2e-5` (`high_prec`), `~1.2e-2` (`fast_train`), and `cosine_sim > 0.9995` (`ultra`).
+For a minimal quick smoke check, you can also run `python3 -m mlx_tachyon.core`.
 
 ### 2. Measure Your Machine's Native MLX Baseline & Hardware Ceilings
 
