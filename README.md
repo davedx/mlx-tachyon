@@ -110,7 +110,7 @@ All measurements below were recorded on **Apple M5 Max (`applegpu_g17s`, 128 GB 
 | **`ultra`** | Zero-Intermediate **Direct-INT8 Smirnov $\langle 3,3,6; 40 \rangle$** + Analytical Gaussian-Crest Scaling | `cos = 0.99952` vs native `bf16` | **129.09 TFLOP/s**<br>(peak **130.75 TFLOP/s**) | **+141.2%** @ $15360^3$<br>**+166.2% (2.66×)** @ $18432^3$ | **Breaks M5 Max's `122.4 TOPS` physical INT8 ceiling from raw `bf16`** |
 | **`high_prec`** | 2-Slice Residual **Ozaki RHT-INT8** | **`7.57e-5`** rel L2 error (**10× more accurate than MLX `float32`**) | ~48 TFLOP/s | Faster & 10× more accurate than relaxed `fp32` | Ultra-accurate floating-point via INT8 silicon |
 
-See [`RESEARCH_REPORT.md`](RESEARCH_REPORT.md) for the complete M5 Max microarchitecture map (`applegpu_g17s`), 11-workload tables, training convergence logs, and derivations.
+See [`RESEARCH_REPORT.md`](RESEARCH_REPORT.md) for the complete M5 Max microarchitecture map (`applegpu_g17s`), 11-workload tables, training convergence logs, and derivations; [`BENCHMARKING.md`](BENCHMARKING.md) for how performance is measured (synchronization, overhead inclusion, DCE guards, and caveats); and [`VERIFICATION.md`](VERIFICATION.md) for the plain-English accuracy breakdown, 5-seed 95% CI error bars, and raw-value spot checks.
 
 ### How It Works Under the Hood
 
@@ -149,6 +149,8 @@ mlx-tachyon/
 │   └── verify_report.py            # CLI verification runner (`python3 -m tests.verify_report`)
 ├── experiments/                    # All 11 chronological research & verification scripts
 ├── results/                        # Raw JSON benchmark & training logs
+├── BENCHMARKING.md                 # How performance is measured, DCE guards & caveats
+├── VERIFICATION.md                 # Unit test results, 95% CI error bars & raw spot checks
 ├── RESEARCH_REPORT.md              # Full technical report & roofline analysis
 ├── NOTICE                          # Third-party software & academic attributions
 ├── LICENSE                         # MIT License
@@ -179,7 +181,7 @@ python3 -m tests.verify_report --large --seeds 5
 python3 -m unittest -v tests/test_correctness.py
 ```
 
-For a minimal quick smoke check, you can also run `python3 -m mlx_tachyon.core`.
+For a minimal quick smoke check, you can also run `python3 -m mlx_tachyon.core`. See [`VERIFICATION.md`](VERIFICATION.md) for our recorded unit test tables, 5-seed error bars, and plain-English explanation of the error distributions, and [`BENCHMARKING.md`](BENCHMARKING.md) for our exact timing methodology.
 
 ### 2. Measure Your Machine's Native MLX Baseline & Hardware Ceilings
 
