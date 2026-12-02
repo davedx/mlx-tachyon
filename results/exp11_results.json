@@ -1,0 +1,59 @@
+{
+  "smirnov_int8_synthesis": [
+    {
+      "name": "llm_70b_ffn_up",
+      "mlx_tf": 52.75,
+      "rht_tf": 92.84,
+      "smirnov_int8_tf": 42.55,
+      "smirnov_int8_peak": 44.98,
+      "gain_pct": -19.3
+    },
+    {
+      "name": "llm_70b_ffn_wide",
+      "mlx_tf": 57.42,
+      "rht_tf": 102.43,
+      "smirnov_int8_tf": 44.38,
+      "smirnov_int8_peak": 48.45,
+      "gain_pct": -22.7
+    },
+    {
+      "name": "sq_9216",
+      "mlx_tf": 51.66,
+      "rht_tf": 93.05,
+      "smirnov_int8_tf": 43.82,
+      "smirnov_int8_peak": 46.32,
+      "gain_pct": -15.2
+    },
+    {
+      "name": "sq_12288",
+      "mlx_tf": 52.45,
+      "rht_tf": 105.18,
+      "smirnov_int8_tf": 43.17,
+      "smirnov_int8_peak": 46.74,
+      "gain_pct": -17.7
+    },
+    {
+      "name": "sq_15360",
+      "mlx_tf": 51.33,
+      "rht_tf": 110.52,
+      "smirnov_int8_tf": 45.88,
+      "smirnov_int8_peak": 47.58,
+      "gain_pct": -10.6
+    },
+    {
+      "name": "sq_18432",
+      "mlx_tf": 47.47,
+      "rht_tf": 98.82,
+      "smirnov_int8_tf": 47.93,
+      "smirnov_int8_peak": 48.68,
+      "gain_pct": 1.0
+    }
+  ],
+  "full_llama3_8b_layer_atomic": {
+    "mlx_ms": 110.72,
+    "ours_ms": 78.55,
+    "mlx_tf": 48.41,
+    "ours_tf": 68.24,
+    "gain_pct": 41.0
+  }
+}

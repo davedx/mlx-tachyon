@@ -1,0 +1,79 @@
+mlx-tachyon
+Copyright (c) 2026 Dave Clayton
+
+This product includes third-party open-source material and builds directly upon
+published algorithmic and systems research. All applicable licenses and academic
+attributions are listed below.
+
+================================================================================
+1. THIRD-PARTY CODE & DATA INCLUDED IN THIS REPOSITORY
+================================================================================
+
+Component:   mlx_tachyon/third_party/FMMa_3_3_6.m
+Source:      https://github.com/jgdumas/Fast-Matrix-Multiplication
+Authors:     Jean-Guillaume Dumas, Clément Pernet, Alexandre Sedoglavic
+             (see mlx_tachyon/third_party/AUTHORS.md)
+License:     CeCILL-B Free Software License Agreement, Version 1.0
+             (full text in mlx_tachyon/third_party/Licence_CeCILL-B_V1-en.txt)
+Description: Pure-dyadic (+-1, /2, /4), CSE-optimized straight-line bilinear
+             program for the Smirnov <3,3,6; 40> matrix multiplication scheme
+             (54/40 = 1.350x multiplication reduction, omega = 2.7743). Used by
+             `mlx_tachyon/smirnov336.py` to auto-compile 4-wide vectorized
+             Metal 4 encode/decode kernels.
+
+================================================================================
+2. ACADEMIC & SCIENTIFIC ATTRIBUTIONS
+================================================================================
+
+- Alexey V. Smirnov (2013):
+  "The bilinear complexity and practical algorithms for matrix multiplication."
+  Computational Mathematics and Mathematical Physics, 53(12):1781-1795, 2013.
+  (Original discovery of the <3,3,6; 40> bilinear tensor decomposition.)
+
+- Jean-Guillaume Dumas, Clément Pernet, Alexandre Sedoglavic (2024):
+  "Strassen's algorithm is not optimally accurate."
+  ISSAC 2024 / Fast-Matrix-Multiplication repository.
+  (Accuracy-optimized, pure-dyadic CSE straight-line realizations of fast
+  matrix multiplication schemes including FMMa_3_3_6.m.)
+
+- Elaye Karstadt and Oded Schwartz (2017 / 2020):
+  "Matrix Multiplication, a Little Faster." SPAA 2017 / Journal of the ACM,
+  67(1):1-31, 2020.
+  (Alternative-basis Strassen-Winograd formulations reducing additive overhead.)
+
+- Katsuhisa Ozaki, Takeshi Ogita, Shin'ichi Oishi, and Siegfried M. Rump (2012);
+  and subsequent INT8 Tensor Core Ozaki-scheme extensions (2024-2025):
+  "Error-free transformations of matrix multiplication by using fast routines
+  of matrix multiplication and its applications." Numerical Algorithms,
+  59(1):95-118, 2012.
+  (Basis for our 2-slice residual INT8 high-precision mode, `mode="high_prec"`.)
+
+- Alhussein Fawzi, Matej Balog, Aja Huang, Thomas Hubert, Bernardino
+  Romera-Paredes, Mohammadamin Barekatain, Alexander Novikov, Francisco J. R.
+  Ruiz, Julian Schrittwieser, Grzegorz Swirszcz, David Silver, Demis Hassabis,
+  and Pushmeet Kohli (2022):
+  "Discovering faster matrix multiplication algorithms with reinforcement
+  learning." Nature, 610:47-53, 2022 (DeepMind AlphaTensor).
+  (Evaluated during comparative sub-cubic tensor rank analysis in Experiment 2
+  and Experiment 10.)
+
+- Randomized Hadamard Transform & Quantized GEMM Literature:
+  Nir Ailon and Bernard Chazelle (2009), "The Fast Johnson-Lindenstrauss
+  Transform and Approximate Nearest Neighbors," SIAM J. Comput.;
+  and recent randomized-Hadamard low-precision LLM training methods (e.g.,
+  QuaRot / SpinQuant / QuEST / FP4 & INT8 RHT GEMM pipelines), which we extend
+  with exact bilinear diagonal channel balancing (Lambda * Lambda^-1 = I),
+  vectorized IEEE-754 atomic-max column RHT, in-register stochastic rounding,
+  and zero-intermediate direct-INT8 Smirnov <3,3,6; 40> fusion.
+
+================================================================================
+3. PLATFORM & FRAMEWORK DEPENDENCIES
+================================================================================
+
+- Apple MLX (https://github.com/ml-explore/mlx, MIT License):
+  Array framework, autograd (`mx.custom_function`), `mlx.nn`, and
+  `mx.fast.metal_kernel` JIT dispatch interface.
+
+- Apple Metal 4 & Metal Performance Primitives (`mpp::tensor_ops::matmul2d`):
+  Hardware Neural Accelerator (NAX) tensor matrix-multiply primitives on Apple
+  Silicon (M5 Max / applegpu_g17s).

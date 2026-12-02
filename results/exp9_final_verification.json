@@ -1,0 +1,63 @@
+{
+  "fused_eq_ws2": {
+    "bfloat16": [
+      {
+        "N": 8192,
+        "mlx_tf": 51.67,
+        "eqws2_tf": 51.19,
+        "gain_pct": -0.9
+      },
+      {
+        "N": 12288,
+        "mlx_tf": 51.28,
+        "eqws2_tf": 60.35,
+        "gain_pct": 17.7
+      },
+      {
+        "N": 16384,
+        "mlx_tf": 50.24,
+        "eqws2_tf": 64.67,
+        "gain_pct": 28.7
+      },
+      {
+        "N": 20480,
+        "mlx_tf": 45.56,
+        "eqws2_tf": 63.95,
+        "gain_pct": 40.4
+      }
+    ],
+    "float32": [
+      {
+        "N": 8192,
+        "mlx_tf": 40.22,
+        "eqws2_tf": 50.39,
+        "gain_pct": 25.3
+      },
+      {
+        "N": 12288,
+        "mlx_tf": 32.72,
+        "eqws2_tf": 57.36,
+        "gain_pct": 75.3
+      },
+      {
+        "N": 16384,
+        "mlx_tf": 34.26,
+        "eqws2_tf": 60.79,
+        "gain_pct": 77.4
+      }
+    ]
+  },
+  "convergence_final_loss": {
+    "MLX bf16": 2.514,
+    "RHT-INT8 (Det)": 2.5222,
+    "SR-RHT-INT8 (Stoch)": 2.5662
+  },
+  "prod_llama3_8b_layer": {
+    "mlx_ms": 114.61,
+    "ours_ms": 100.89,
+    "mlx_tf": 46.77,
+    "ours_tf": 53.13,
+    "speedup_pct": 13.6,
+    "min_cos": 0.999598
+  }
+}

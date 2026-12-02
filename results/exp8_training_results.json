@@ -1,0 +1,16 @@
+{
+  "convergence_final_loss": {
+    "MLX native bf16": 4.7068,
+    "RHT-INT8-NAX (Det)": 4.7906,
+    "SR-RHT-INT8 (Stoch)": 4.8377
+  },
+  "llama3_8b_full_layer": {
+    "total_tflop": 5.36,
+    "mlx_ms": 110.84,
+    "ours_ms": 85.82,
+    "mlx_tflops": 48.36,
+    "ours_tflops": 62.46,
+    "speedup_pct": 29.2,
+    "min_grad_cosine_sim": 0.999598
+  }
+}

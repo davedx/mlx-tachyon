@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mlx-tachyon"
+version = "0.1.0"
+description = "Sub-cubic & Hadamard-INT8-NAX matrix multiplication kernels breaking physical silicon ceilings on Apple Silicon (MLX / Metal 4)."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Dave Clayton" }
+]
+keywords = [
+    "mlx",
+    "apple-silicon",
+    "metal",
+    "matrix-multiplication",
+    "gemm",
+    "strassen",
+    "smirnov",
+    "hadamard",
+    "int8",
+    "llm-training",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+dependencies = [
+    "mlx>=0.30.0",
+    "numpy>=1.24.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/davedx/mlx-tachyon"
+Repository = "https://github.com/davedx/mlx-tachyon"
+Issues = "https://github.com/davedx/mlx-tachyon/issues"
+
+[tool.setuptools.packages.find]
+include = ["mlx_tachyon*"]
+
+[tool.setuptools.package-data]
+mlx_tachyon = ["third_party/*"]
