@@ -5,6 +5,7 @@ for Apple Silicon (MLX / Metal 4).
 
 from .core import (
     DispatchInfo,
+    fast_linear,
     fast_matmul,
     fast_matmul_fp64,
     FastLinear,
@@ -13,9 +14,10 @@ from .core import (
 )
 from .hw import has_metal4_nax, hardware_summary
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 __all__ = [
     "DispatchInfo",
+    "fast_linear",
     "fast_matmul",
     "fast_matmul_fp64",
     "FastLinear",

@@ -222,6 +222,53 @@
             *dst2 = char2(int8_t(rint(v0 * inv_s)), int8_t(rint(v1 * inv_s)));
         }
 
+// @KERNEL: col_rht64_vec4_p2_sr
+        uint K = dims[0], N = dims[1], seed = dims[2];
+        uint N4 = N >> 2;
+        uint n0 = threadgroup_position_in_grid.x * 64;
+        uint k0 = threadgroup_position_in_grid.y * 64;
+        if (n0 >= N || k0 >= K) return;
+        uint sg = simdgroup_index_in_threadgroup;
+        uint lane = thread_index_in_simdgroup;
+        uint tid = thread_index_in_threadgroup;
+
+        threadgroup float tile[64][65];
+        threadgroup float inv_s_arr[64];
+        if (tid < 64) {
+            float s = as_type<float>(S_u32[n0 + tid]);
+            inv_s_arr[tid] = (s > 1e-30f) ? (127.0f / s) : 0.0f;
+            if (threadgroup_position_in_grid.y == 0) S_f32[n0 + tid] = s;
+        }
+        device const ${IN4}* X4 = (device const ${IN4}*)X;
+        uint n04 = n0 >> 2;
+        #pragma clang loop unroll(full)
+        for (uint i = tid; i < 1024; i += 128) {
+            uint lk = i >> 4;
+            uint ln4 = i & 15;
+            float4 v = float4(X4[size_t(k0 + lk) * N4 + (n04 + ln4)]);
+            uint ln = ln4 << 2;
+            tile[lk][ln]     = v.x;
+            tile[lk][ln + 1] = v.y;
+            tile[lk][ln + 2] = v.z;
+            tile[lk][ln + 3] = v.w;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        #pragma clang loop unroll(full)
+        for (uint r = 0; r < 16; ++r) {
+            uint ln = sg * 16 + r;
+            float v0 = tile[lane * 2][ln];
+            float v1 = tile[lane * 2 + 1][ln];
+            rht64_raw(v0, v1, lane);
+            float inv_s = inv_s_arr[ln];
+            uint out_row = n0 + ln;
+            uint out_col0 = k0 + lane * 2;
+            int8_t q0 = quant_val(v0, inv_s, true, out_row, out_col0,     seed);
+            int8_t q1 = quant_val(v1, inv_s, true, out_row, out_col0 + 1, seed);
+            device char2* dst2 = (device char2*)(Xq_T + size_t(out_row) * K + out_col0);
+            *dst2 = char2(q0, q1);
+        }
+
 // @KERNEL: rht_quant_2slice
         uint row = threadgroup_position_in_grid.x;
         uint M = dims[0], K = dims[1];

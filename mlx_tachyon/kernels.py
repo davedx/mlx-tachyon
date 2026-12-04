@@ -132,6 +132,21 @@ def make_col_rht64_vec4_p2(in_type="bfloat"):
     )
 
 
+@lru_cache(maxsize=8)
+def make_col_rht64_vec4_p2_sr(in_type="bfloat"):
+    """Vectorized 4-wide Pass 2 with unbiased stochastic rounding (E[Q(x)] = x) -> Xq_T[N, K]."""
+    in4 = {"bfloat": "bfloat4", "half": "half4", "float": "float4"}[in_type]
+    src = render_kernel("rht_kernels.metal", "col_rht64_vec4_p2_sr", IN4=in4)
+    return mx.fast.metal_kernel(
+        name=f"tachyon_col_v4_p2_sr_{in_type}",
+        input_names=["X", "S_u32", "dims"],
+        output_names=["Xq_T", "S_f32"],
+        source=src,
+        header=RHT_HEADER,
+        ensure_row_contiguous=True,
+    )
+
+
 @lru_cache(maxsize=16)
 def make_nt_fastpath_int8_nax(BM=128, BN=64, nsg=4, out_type="bfloat", swizzle_w=8):
     """Hardware-pipelined NT INT8-NAX GEMM."""

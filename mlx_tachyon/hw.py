@@ -73,15 +73,18 @@ def has_metal4_nax() -> bool:
         return False
 
 
-def hardware_summary() -> dict:
+def hardware_summary(probe_gpu: bool = True) -> dict:
     """Return hardware and software environment metadata for reproducibility."""
+    active_dev = mx.default_device()
     info = mx.device_info() if mx.metal.is_available() else {}
+    nax_ok = has_metal4_nax() if (probe_gpu and active_dev.type == mx.DeviceType.gpu) else False
     return {
         "mlx_version": mx.__version__,
+        "active_device": str(active_dev),
         "metal_available": mx.metal.is_available(),
         "device_name": info.get("device_name", "unknown"),
         "architecture": info.get("architecture", "unknown"),
-        "metal4_nax_supported": has_metal4_nax(),
+        "metal4_nax_supported": nax_ok,
     }
 
 

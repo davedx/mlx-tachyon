@@ -22,6 +22,7 @@ from .kernels import (
     make_fast_diag_balance_kernel,
     make_col_rht64_atomic_p1,
     make_col_rht64_vec4_p2,
+    make_col_rht64_vec4_p2_sr,
     make_nt_fastpath_int8_nax,
     make_rht_quant_2slice,
     make_int8_nax_ozaki2_fused,
@@ -65,6 +66,7 @@ def _get_fast_train_kernels(dtype: mx.Dtype):
         "q_row_sr": make_sr_rht_row_quant(mtype),
         "q_col_p1": make_col_rht64_atomic_p1(mtype),
         "q_col_p2": make_col_rht64_vec4_p2(mtype),
+        "q_col_p2_sr": make_col_rht64_vec4_p2_sr(mtype),
         "diag_bal": make_fast_diag_balance_kernel(mtype),
         "gemm_nt": make_nt_fastpath_int8_nax(128, 64, 4, mtype),
     }
@@ -109,22 +111,64 @@ def _get_ozaki2_kernels(dtype: mx.Dtype):
 _SR_FALLBACK_COUNTER = 1
 
 
-def _next_sr_seed(seed: Optional[int], M: int, K: int, salt: int = 0) -> int:
+SeedLike = Optional[Union[int, mx.array]]
+
+
+def _next_sr_seed(seed: Optional[int], d0: int, d1: int, salt: int = 0) -> int:
     global _SR_FALLBACK_COUNTER
     if seed is not None:
-        return int((seed * 2654435761 + salt * 1009 + M * 17 + K) & 0xFFFFFFFF)
-    s = (_SR_FALLBACK_COUNTER * 1009 + salt * 97 + M * 17 + K) & 0xFFFFFFFF
+        return int((seed * 2654435761 + salt * 1009 + d0 * 17 + d1) & 0xFFFFFFFF)
+    s = (_SR_FALLBACK_COUNTER * 1009 + salt * 97 + d0 * 17 + d1) & 0xFFFFFFFF
     _SR_FALLBACK_COUNTER += 1
     return int(s)
 
 
-def _quant_row(X, dtype, D=None, stochastic=False, seed: Optional[int] = None, salt: int = 0):
+def _offset_seed(seed: SeedLike, delta: int) -> SeedLike:
+    if seed is None:
+        return None
+    if isinstance(seed, mx.array):
+        return seed.astype(mx.uint32) + mx.array(delta & 0xFFFFFFFF, dtype=mx.uint32)
+    return int((seed + delta) & 0xFFFFFFFF)
+
+
+def _build_sr_dims(d0: int, d1: int, seed: SeedLike, salt: int = 0) -> mx.array:
+    """Build `[d0, d1, seed_u32]` without baking dynamic seeds into `@mx.compile` graphs."""
+    if isinstance(seed, mx.array):
+        base = seed.reshape(-1)[0].astype(mx.uint32)
+        c_mul = mx.array(2654435761, dtype=mx.uint32)
+        c_add = mx.array((salt * 1009 + d0 * 17 + d1) & 0xFFFFFFFF, dtype=mx.uint32)
+        mixed = (base * c_mul + c_add).reshape(1)
+        return mx.concatenate([mx.array([d0, d1], dtype=mx.uint32), mixed], axis=0)
+    s_val = _next_sr_seed(seed, d0, d1, salt=salt)
+    return mx.array([d0, d1, s_val], dtype=mx.uint32)
+
+
+def _should_use_fast_train_nax(M: int, K: int, N: int, min_k: Optional[int] = None) -> bool:
+    """Volume- and tile-aware dispatch predicate for `mode='fast_train'` (`rht_int8_nax`).
+
+    - Protects tiny decode/matvec shapes (`min(M, N) < 64`) unless explicitly overridden via `min_k`.
+    - For standard small-batch GEMMs, activates above `K > 1024`.
+    - For tall LLM training microbatches (e.g. `M=16384` on 350M `d=1024` or 125M `d=768`),
+      activates at `K >= 768` once `M*K*N >= 2^32` and `max(M, N) >= 2048, min(M, N) >= 768`.
+    """
+    if min_k is not None:
+        return K >= int(min_k)
+    if min(M, N) < 64:
+        return False
+    if K > 1024:
+        return True
+    if K >= 768 and (M * K * N >= 1024 * 1024 * 4096) and max(M, N) >= 2048 and min(M, N) >= 768:
+        return True
+    return False
+
+
+def _quant_row(X, dtype, D=None, stochastic=False, seed: SeedLike = None, salt: int = 0):
     ks = _get_fast_train_kernels(dtype)
     M, K = X.shape
     if stochastic and D is None:
-        s_val = _next_sr_seed(seed, M, K, salt=salt)
+        dims_sr = _build_sr_dims(M, K, seed, salt=salt)
         return ks["q_row_sr"](
-            inputs=[X, mx.array([M, K, s_val], dtype=mx.uint32)],
+            inputs=[X, dims_sr],
             grid=(M * 256, 1, 1), threadgroup=(256, 1, 1),
             output_shapes=[(M, K), (M,)], output_dtypes=[mx.int8, mx.float32],
         )
@@ -140,7 +184,7 @@ def _quant_row(X, dtype, D=None, stochastic=False, seed: Optional[int] = None, s
     )
 
 
-def _quant_col_atomic(X, dtype):
+def _quant_col_atomic(X, dtype, stochastic: bool = False, seed: SeedLike = None, salt: int = 0):
     ks = _get_fast_train_kernels(dtype)
     K, N = X.shape
     nk, nn_ = K // 64, N // 64
@@ -149,6 +193,12 @@ def _quant_col_atomic(X, dtype):
         inputs=[X, dims], grid=(nn_ * 128, nk, 1), threadgroup=(128, 1, 1),
         output_shapes=[(N,)], output_dtypes=[mx.uint32], init_value=0,
     )[0]
+    if stochastic:
+        dims_sr = _build_sr_dims(K, N, seed, salt=salt)
+        return ks["q_col_p2_sr"](
+            inputs=[X, S_u32, dims_sr], grid=(nn_ * 128, nk, 1), threadgroup=(128, 1, 1),
+            output_shapes=[(N, K), (N,)], output_dtypes=[mx.int8, mx.float32],
+        )
     return ks["q_col_p2"](
         inputs=[X, S_u32, dims], grid=(nn_ * 128, nk, 1), threadgroup=(128, 1, 1),
         output_shapes=[(N, K), (N,)], output_dtypes=[mx.int8, mx.float32],
@@ -185,10 +235,11 @@ def _fast_matmul_2d(
     requested_mode: str,
     diag_balance: bool,
     stochastic: bool,
-    seed: Optional[int],
+    seed: SeedLike,
     check_finite: bool,
     allow_experimental: bool,
     max_rel_err: Optional[float],
+    min_k: Optional[int] = None,
 ) -> Tuple[mx.array, DispatchInfo]:
     if A.dtype != B.dtype:
         raise ValueError(f"Input dtypes must match: got {A.dtype} and {B.dtype}.")
@@ -240,7 +291,9 @@ def _fast_matmul_2d(
         )
         return out, info
 
-    # Runtime M5 / Metal 4 NAX detection (clean fallback on M1-M4 / CPU)
+    # Runtime CPU stream & M5 / Metal 4 NAX detection (zero GPU probe on CPU stream; clean fallback on M1-M4)
+    if mx.default_device().type != mx.DeviceType.gpu:
+        return _native("cpu_device")
     if not has_metal4_nax():
         return _native("unsupported_hardware")
 
@@ -423,7 +476,7 @@ def _fast_matmul_2d(
     # 5. LLM-Training-Grade: Atomic-Max Vectorized DB-RHT-INT8-NAX & SR-RHT-INT8
     if (K % 64 != 0) or (layout in ("NN", "TN", "TT") and (M % 64 != 0 or N % 64 != 0)):
         return _native("unsupported_alignment")
-    if K <= 1024:
+    if not _should_use_fast_train_nax(M, K, N, min_k=min_k):
         return _native("shape_below_threshold")
 
     check_int8_nax_k_limit(K, smirnov_factor=1, context="RHT-INT8-NAX")
@@ -442,12 +495,12 @@ def _fast_matmul_2d(
             Bq, sB = _quant_row(B, dtype, stochastic=stochastic, seed=seed, salt=2)
     elif layout == "NN":
         Aq, sA = _quant_row(A, dtype, stochastic=stochastic, seed=seed, salt=1)
-        Bq, sB = _quant_col_atomic(B, dtype)
+        Bq, sB = _quant_col_atomic(B, dtype, stochastic=stochastic, seed=seed, salt=2)
     elif layout == "TN":
-        Aq, sA = _quant_col_atomic(A, dtype)
-        Bq, sB = _quant_col_atomic(B, dtype)
+        Aq, sA = _quant_col_atomic(A, dtype, stochastic=stochastic, seed=seed, salt=1)
+        Bq, sB = _quant_col_atomic(B, dtype, stochastic=stochastic, seed=seed, salt=2)
     else:  # "TT"
-        Aq, sA = _quant_col_atomic(A, dtype)
+        Aq, sA = _quant_col_atomic(A, dtype, stochastic=stochastic, seed=seed, salt=1)
         Bq, sB = _quant_row(B, dtype, stochastic=stochastic, seed=seed, salt=2)
 
     out = ks["gemm_nt"](
@@ -477,11 +530,12 @@ def fast_matmul(
     mode: str = "fast_train",
     diag_balance: bool = False,
     stochastic: bool = False,
-    seed: Optional[int] = None,
+    seed: SeedLike = None,
     max_rel_err: Optional[float] = None,
     return_info: bool = False,
     check_finite: bool = False,
     allow_experimental: bool = False,
+    min_k: Optional[int] = None,
 ) -> Union[mx.array, Tuple[mx.array, DispatchInfo]]:
     """
     Accelerated matrix multiplication for Apple Silicon (M5 / Metal 4 NAX) with transparent
@@ -535,7 +589,7 @@ def fast_matmul(
         A2 = A.reshape(-1, A.shape[-1])
         out2, info = _fast_matmul_2d(
             A2, B, layout, resolved_mode, requested,
-            diag_balance, stochastic, seed, check_finite, allow_experimental, max_rel_err,
+            diag_balance, stochastic, seed, check_finite, allow_experimental, max_rel_err, min_k=min_k,
         )
         out = out2.reshape(*lead, A.shape[-2], out2.shape[-1])
         return (out, info) if return_info else out
@@ -549,10 +603,10 @@ def fast_matmul(
         outs = []
         last_info = None
         for bi in range(n_batch):
-            sub_seed = (seed + bi * 10007) if seed is not None else None
+            sub_seed = _offset_seed(seed, bi * 10007)
             o_i, last_info = _fast_matmul_2d(
                 A_b[bi], B_b[bi], layout, resolved_mode, requested,
-                diag_balance, stochastic, sub_seed, check_finite, allow_experimental, max_rel_err,
+                diag_balance, stochastic, sub_seed, check_finite, allow_experimental, max_rel_err, min_k=min_k,
             )
             outs.append(o_i)
         out = mx.stack(outs, axis=0).reshape(*b_shape, outs[0].shape[-2], outs[0].shape[-1])
@@ -560,7 +614,7 @@ def fast_matmul(
 
     out, info = _fast_matmul_2d(
         A, B, layout, resolved_mode, requested,
-        diag_balance, stochastic, seed, check_finite, allow_experimental, max_rel_err,
+        diag_balance, stochastic, seed, check_finite, allow_experimental, max_rel_err, min_k=min_k,
     )
     return (out, info) if return_info else out
 
@@ -606,6 +660,8 @@ def fast_matmul_fp64(
 
     if M == 0 or K == 0 or N == 0:
         return _cpu_fallback("zero_size")
+    if mx.default_device().type != mx.DeviceType.gpu:
+        return _cpu_fallback("cpu_device")
     if not has_metal4_nax():
         return _cpu_fallback("unsupported_hardware")
     if not (np.all(np.isfinite(A64)) and np.all(np.isfinite(B64))):
@@ -636,12 +692,59 @@ def fast_matmul_fp64(
     return (C_out, info) if return_info else C_out
 
 
+@lru_cache(maxsize=32)
+def _make_dynamic_seed_linear_op(
+    diag_balance: bool,
+    stochastic: bool,
+    min_k: Optional[int],
+):
+    """Cached `@mx.custom_function` taking `(x, w, seed_arr)` so `@mx.compile` never freezes SR seeds."""
+
+    @mx.custom_function
+    def _linear_dyn(x, w, seed_arr):
+        orig = x.shape
+        x2 = x.reshape(-1, orig[-1])
+        w_act = w.astype(x2.dtype) if w.dtype != x2.dtype else w
+        y2 = fast_matmul(
+            x2, w_act, layout="NT", mode="fast_train",
+            diag_balance=diag_balance, stochastic=stochastic, seed=seed_arr, min_k=min_k,
+        )
+        return y2.reshape(*orig[:-1], w.shape[0])
+
+    @_linear_dyn.vjp
+    def _linear_dyn_vjp(primals, cotangent, outputs):
+        x, w, seed_arr = primals
+        orig = x.shape
+        x2 = x.reshape(-1, orig[-1])
+        dy2 = cotangent.reshape(-1, w.shape[0])
+        w_act = w.astype(dy2.dtype) if w.dtype != dy2.dtype else w
+        dx2 = fast_matmul(
+            dy2, w_act, layout="NN", mode="fast_train",
+            stochastic=stochastic, seed=_offset_seed(seed_arr, 101), min_k=min_k,
+        )
+        dw = fast_matmul(
+            dy2, x2, layout="TN", mode="fast_train",
+            stochastic=stochastic, seed=_offset_seed(seed_arr, 211), min_k=min_k,
+        )
+        if dw.dtype != w.dtype:
+            dw = dw.astype(w.dtype)
+        return dx2.reshape(orig), dw, mx.zeros_like(seed_arr)
+
+    return _linear_dyn
+
+
 def make_fast_linear_op(
     diag_balance: bool = False,
     stochastic: bool = False,
     seed: Optional[int] = None,
+    min_k: Optional[int] = None,
 ):
-    """Create an MLX autograd-compatible linear op `y = x @ w.T` backed by DB-RHT-INT8-NAX."""
+    """Create an MLX autograd-compatible linear op `y = x @ w.T` backed by DB-RHT-INT8-NAX.
+
+    Note: when calling inside `@mx.compile` with `stochastic=True`, prefer `fast_linear(x, w, seed=step_seed)`
+    where `step_seed` is a dynamic `mx.array(..., dtype=mx.uint32)` input to the compiled function so
+    each step/microbatch gets a fresh PRNG seed instead of freezing the trace-time seed.
+    """
 
     @mx.custom_function
     def _linear(x, w):
@@ -650,7 +753,7 @@ def make_fast_linear_op(
         w_act = w.astype(x2.dtype) if w.dtype != x2.dtype else w
         y2 = fast_matmul(
             x2, w_act, layout="NT", mode="fast_train",
-            diag_balance=diag_balance, stochastic=stochastic, seed=seed,
+            diag_balance=diag_balance, stochastic=stochastic, seed=seed, min_k=min_k,
         )
         return y2.reshape(*orig[:-1], w.shape[0])
 
@@ -663,14 +766,39 @@ def make_fast_linear_op(
         w_act = w.astype(dy2.dtype) if w.dtype != dy2.dtype else w
         dx2 = fast_matmul(
             dy2, w_act, layout="NN", mode="fast_train",
-            stochastic=stochastic, seed=(seed + 101) if seed is not None else None,
+            stochastic=stochastic, seed=_offset_seed(seed, 101), min_k=min_k,
         )
-        dw = fast_matmul(dy2, x2, layout="TN", mode="fast_train")
+        dw = fast_matmul(
+            dy2, x2, layout="TN", mode="fast_train",
+            stochastic=stochastic, seed=_offset_seed(seed, 211), min_k=min_k,
+        )
         if dw.dtype != w.dtype:
             dw = dw.astype(w.dtype)
         return dx2.reshape(orig), dw
 
     return _linear
+
+
+def fast_linear(
+    x: mx.array,
+    w: mx.array,
+    seed: SeedLike = None,
+    *,
+    diag_balance: bool = False,
+    stochastic: bool = True,
+    min_k: Optional[int] = None,
+) -> mx.array:
+    """Functional `@mx.compile`-safe linear projection `x @ w.T` for packed/custom training loops.
+
+    Pass a dynamic `seed: mx.array` (`uint32` scalar, e.g. `base_seed + step * accum + mb`) as an input
+    to `@mx.compile`-wrapped steps so every microbatch receives a fresh unbiased SR seed across forward,
+    `dX`, and `dW` without recompilation.
+    """
+    if isinstance(seed, mx.array):
+        op = _make_dynamic_seed_linear_op(bool(diag_balance), bool(stochastic), min_k)
+        return op(x, w, seed)
+    op = make_fast_linear_op(diag_balance=diag_balance, stochastic=stochastic, seed=seed, min_k=min_k)
+    return op(x, w)
 
 
 class FastLinear(nn.Module):
@@ -689,15 +817,26 @@ class FastLinear(nn.Module):
         diag_balance: bool = False,
         stochastic: bool = False,
         seed: Optional[int] = None,
+        min_k: Optional[int] = None,
     ):
         super().__init__()
         scale = float(1.0 / np.sqrt(in_features))
         self.weight = (mx.random.normal((out_features, in_features), dtype=mx.float32) * scale).astype(dtype)
         self.bias = mx.zeros((out_features,), dtype=dtype) if bias else None
-        self._op = make_fast_linear_op(diag_balance=diag_balance, stochastic=stochastic, seed=seed)
+        self._diag_balance = bool(diag_balance)
+        self._stochastic = bool(stochastic)
+        self._seed = seed
+        self._min_k = min_k
+        self._op = make_fast_linear_op(diag_balance=diag_balance, stochastic=stochastic, seed=seed, min_k=min_k)
 
-    def __call__(self, x: mx.array) -> mx.array:
-        y = self._op(x, self.weight)
+    def __call__(self, x: mx.array, seed: SeedLike = None) -> mx.array:
+        if isinstance(seed, mx.array):
+            y = fast_linear(
+                x, self.weight, seed=seed,
+                diag_balance=self._diag_balance, stochastic=self._stochastic, min_k=self._min_k,
+            )
+        else:
+            y = self._op(x, self.weight)
         if self.bias is not None:
             b = self.bias.astype(y.dtype) if self.bias.dtype != y.dtype else self.bias
             return y + b

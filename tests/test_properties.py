@@ -21,6 +21,7 @@ import mlx.nn as nn
 
 from mlx_tachyon import (
     DispatchInfo,
+    fast_linear,
     fast_matmul,
     fast_matmul_fp64,
     FastLinear,
@@ -28,6 +29,7 @@ from mlx_tachyon import (
     has_metal4_nax,
     hardware_summary,
 )
+from mlx_tachyon.core import _should_use_fast_train_nax
 from mlx_tachyon.hw import check_int8_nax_k_limit, check_index_bounds
 from mlx_tachyon.smirnov336 import Smirnov336ExactEngine
 from mlx_tachyon.modular_crt import ModularSubcubicCRTEngine
@@ -249,6 +251,136 @@ class TestSafetyContractsAndAPI(unittest.TestCase):
         self.assertTrue(np.isfinite(float(loss)))
         self.assertEqual(grads["up"]["weight"].dtype, mx.float32)
         self.assertEqual(grads["down"]["weight"].shape, (1088, 2048))
+
+
+class TestCompileAndTrainingContracts(unittest.TestCase):
+    """Catch training-loop gotchas: @mx.compile seed freezing, dW SR bias, tall LLM thresholds, CPU fallback."""
+
+    def test_tall_llm_dispatch_thresholds_and_decode_guard(self):
+        # Small square & decode shapes stay native
+        self.assertFalse(_should_use_fast_train_nax(256, 1024, 256))
+        self.assertFalse(_should_use_fast_train_nax(1024, 1024, 1024))
+        self.assertFalse(_should_use_fast_train_nax(1, 4096, 1536))    # single-token decode!
+        self.assertFalse(_should_use_fast_train_nax(32, 4096, 1536))   # tiny batch decode!
+        # Tall LLM training microbatches (M=16384) at 125m/350m/760m activate rht_int8_nax!
+        self.assertTrue(_should_use_fast_train_nax(16384, 768, 4096))   # 125m-wide gate_up fwd
+        self.assertTrue(_should_use_fast_train_nax(16384, 768, 2048))   # 125m-wide down_proj dX
+        self.assertTrue(_should_use_fast_train_nax(16384, 1024, 5632))  # 350m-wide gate_up fwd
+        self.assertTrue(_should_use_fast_train_nax(16384, 1024, 2816))  # 350m-wide down_proj dX
+        self.assertTrue(_should_use_fast_train_nax(16384, 1024, 1536))  # 350m-wide qkv fwd
+        self.assertTrue(_should_use_fast_train_nax(16384, 1536, 8192))  # 760m-wide gate_up fwd
+        # Explicit min_k override
+        self.assertTrue(_should_use_fast_train_nax(64, 512, 64, min_k=512))
+        self.assertFalse(_should_use_fast_train_nax(64, 512, 64, min_k=768))
+
+    def test_compiled_fast_linear_dynamic_seed_and_cpu_fallback(self):
+        """`fast_linear(x, w, seed_arr)` inside `@mx.compile` must trace once, support dynamic uint32
+        seeds without freezing the SR PRNG, and work cleanly on CPU without probing GPU."""
+        rng = np.random.default_rng(2026)
+        on_gpu_nax = (mx.default_device().type == mx.DeviceType.gpu) and has_metal4_nax()
+        M, K, N = (128, 1088, 128) if on_gpu_nax else (32, 128, 64)
+
+        x = mx.array((rng.standard_normal((2, M // 2, K)) / np.sqrt(K)).astype(np.float32)).astype(mx.bfloat16)
+        w = mx.array((rng.standard_normal((N, K)) / np.sqrt(K)).astype(np.float32)).astype(mx.bfloat16)
+        dy = mx.array((rng.standard_normal((2, M // 2, N)) / np.sqrt(N)).astype(np.float32)).astype(mx.bfloat16)
+
+        trace_count = [0]
+
+        @mx.compile
+        def compiled_step(x_, w_, dy_, seed_arr):
+            trace_count[0] += 1
+
+            def loss_fn(xx, ww):
+                y_ = fast_linear(xx, ww, seed=seed_arr, stochastic=True)
+                return (y_.astype(mx.float32) * dy_.astype(mx.float32)).sum(), y_
+
+            (_, y_), (dx_, dw_) = mx.value_and_grad(loss_fn, argnums=(0, 1))(x_, w_)
+            return y_, dx_, dw_
+
+        s0 = mx.array(100, dtype=mx.uint32)
+        s1 = mx.array(101, dtype=mx.uint32)
+        y0, dx0, dw0 = compiled_step(x, w, dy, s0)
+        y0_rep, dx0_rep, dw0_rep = compiled_step(x, w, dy, s0)
+        y1, dx1, dw1 = compiled_step(x, w, dy, s1)
+        mx.eval(y0, dx0, dw0, y0_rep, dx0_rep, dw0_rep, y1, dx1, dw1)
+
+        # Compiled exactly once across changing seeds
+        self.assertEqual(trace_count[0], 1, f"Expected 1 compile trace, got {trace_count[0]}")
+
+        # Same dynamic seed -> bit-identical forward, dX, and dW (deterministic resume!)
+        for name, a, b in (("y", y0, y0_rep), ("dx", dx0, dx0_rep), ("dw", dw0, dw0_rep)):
+            self.assertEqual(compute_error_stats(a, b).max_abs, 0.0, f"Same dynamic seed differed on {name}")
+
+        # Reference accuracy check
+        y_ref = x @ w.T
+        dx_ref = dy @ w
+        dw_ref = dy.reshape(-1, N).T @ x.reshape(-1, K)
+        mx.eval(y_ref, dx_ref, dw_ref)
+        for name, got, ref in (("y", y0, y_ref), ("dx", dx0, dx_ref), ("dw", dw0, dw_ref)):
+            st = compute_error_stats(got, ref)
+            self.assertTrue(st.all_finite, f"non-finite {name}")
+            self.assertLess(st.rel_l2, 2.5e-2, f"{name} rel_l2 too high: {st.rel_l2}")
+
+        # On GPU NAX, different dynamic seeds MUST change y, dX, AND dW (proves no seed freezing + dW SR!)
+        if on_gpu_nax:
+            for name, a, b in (("y", y0, y1), ("dx", dx0, dx1), ("dw", dw0, dw1)):
+                self.assertGreater(
+                    compute_error_stats(a, b).max_abs,
+                    0.0,
+                    f"Dynamic @mx.compile seed appeared FROZEN on {name}!",
+                )
+
+    def test_dw_tn_stochastic_rounding_unbiasedness(self):
+        """Averaging `layout='TN'` (dW) with `stochastic=True` over independent seeds must reduce
+        error vs FP64 (guarding against deterministic round-to-nearest bias under NorMuon)."""
+        if mx.default_device().type != mx.DeviceType.gpu or not has_metal4_nax():
+            return
+        rng = np.random.default_rng(31415)
+        K, M, N = 1088, 128, 128
+        A_f = (rng.standard_normal((K, M)) / np.sqrt(K)).astype(np.float32)
+        B_f = (rng.standard_normal((K, N)) / np.sqrt(K)).astype(np.float32)
+        ref = A_f.astype(np.float64).T @ B_f.astype(np.float64)
+        A = mx.array(A_f).astype(mx.bfloat16)
+        B = mx.array(B_f).astype(mx.bfloat16)
+        mx.eval(A, B)
+
+        single_errs = []
+        acc = np.zeros((M, N), dtype=np.float64)
+        n_trials = 16
+        for t in range(n_trials):
+            out = fast_matmul(A, B, layout="TN", mode="fast_train", stochastic=True, seed=5000 + t)
+            mx.eval(out)
+            out_np = np.array(out.astype(mx.float32), dtype=np.float64)
+            single_errs.append(compute_error_stats(out_np, ref).rel_l2)
+            acc += out_np
+        mean_err = compute_error_stats(acc / n_trials, ref).rel_l2
+        self.assertLess(
+            mean_err,
+            0.5 * float(np.mean(single_errs)),
+            f"TN dW SR mean error ({mean_err:.4e}) did not average down vs single ({np.mean(single_errs):.4e})",
+        )
+
+    def test_cpu_device_fallback_zero_gpu_probe(self):
+        """Under CPU default device, fast_matmul/fast_linear/fast_matmul_fp64 fall back cleanly without GPU."""
+        prev = mx.default_device()
+        mx.set_default_device(mx.cpu)
+        try:
+            hw = hardware_summary(probe_gpu=False)
+            self.assertFalse(hw["metal4_nax_supported"])
+            a = mx.ones((32, 64), dtype=mx.bfloat16)
+            b = mx.ones((64, 64), dtype=mx.bfloat16)
+            c, info = fast_matmul(a, b, layout="NT", mode="fast_train", return_info=True)
+            mx.eval(c)
+            self.assertEqual(info.reason, "cpu_device")
+            self.assertEqual(c.shape, (32, 64))
+            y = fast_linear(a, b, seed=mx.array(7, dtype=mx.uint32), stochastic=True)
+            mx.eval(y)
+            self.assertEqual(y.shape, (32, 64))
+            c64, info64 = fast_matmul_fp64(np.eye(8), np.eye(8), return_info=True)
+            self.assertEqual(info64.reason, "cpu_device")
+            self.assertEqual(c64.shape, (8, 8))
+        finally:
+            mx.set_default_device(prev)
 
 
 if __name__ == "__main__":
