@@ -278,7 +278,8 @@ class TestCompileAndTrainingContracts(unittest.TestCase):
         seeds without freezing the SR PRNG, and work cleanly on CPU without probing GPU."""
         rng = np.random.default_rng(2026)
         on_gpu_nax = (mx.default_device().type == mx.DeviceType.gpu) and has_metal4_nax()
-        M, K, N = (128, 1088, 128) if on_gpu_nax else (32, 128, 64)
+        # All 3 dims > 1024 on GPU so Fwd (K), dX (N), and dW (M) ALL dispatch to rht_int8_nax!
+        M, K, N = (1088, 1088, 1088) if on_gpu_nax else (32, 128, 64)
 
         x = mx.array((rng.standard_normal((2, M // 2, K)) / np.sqrt(K)).astype(np.float32)).astype(mx.bfloat16)
         w = mx.array((rng.standard_normal((N, K)) / np.sqrt(K)).astype(np.float32)).astype(mx.bfloat16)
